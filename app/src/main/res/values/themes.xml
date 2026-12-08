@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <color name="launcher_bg">#0D47A1</color>
+    <style name="Theme.BarkanFlights" parent="android:Theme.Material.Light.NoActionBar">
+        <item name="android:statusBarColor">#0D47A1</item>
+    </style>
+</resources>

@@ -1,0 +1,258 @@
+package com.peretz.barkanflights
+
+import android.content.Context
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import org.json.JSONArray
+import org.json.JSONObject
+import java.net.HttpURLConnection
+import java.net.URL
+import java.net.URLEncoder
+import java.time.LocalDate
+import java.util.UUID
+import javax.net.ssl.HttpsURLConnection
+
+/** One flight option as Google Flights shows it (for a round trip: the outbound flights). */
+data class Offer(
+    val price: Int,
+    val airlines: String,
+    val flightNumbers: String,
+    val depart: String,      // "2026-03-10 08:15"
+    val arrive: String,
+    val stops: Int,
+    val minutes: Int,
+)
+
+data class CheckResult(
+    val at: Long,
+    val lowest: Int?,
+    val offers: List<Offer>,
+    val url: String?,
+    val level: String?,      // Google: "low", "typical" or "high"
+    val typicalLow: Int?,
+    val typicalHigh: Int?,
+    val error: String?,
+)
+
+data class PricePoint(val day: String, val price: Int?)
+
+/** A saved search with its fixed parameters, filters and target price. */
+data class Watch(
+    val id: String = UUID.randomUUID().toString(),
+    val from: String = "TLV",
+    val to: String = "",
+    val outbound: LocalDate = LocalDate.now().plusMonths(1),
+    val ret: LocalDate? = LocalDate.now().plusMonths(1).plusDays(7),
+    val adults: Int = 2,
+    val children: Int = 0,
+    val cabin: Int = 1,             // 1 economy, 2 premium economy, 3 business, 4 first
+    val nonstop: Boolean = true,
+    val elalOnly: Boolean = true,
+    val target: Int = 0,            // ₪, total for all passengers
+    val active: Boolean = true,
+    val notifiedPrice: Int? = null, // the last price we already notified about
+    val history: List<PricePoint> = emptyList(),
+    val last: CheckResult? = null,
+) {
+    val expired get() = outbound.isBefore(LocalDate.now())
+}
+
+val cabinNames = mapOf(1 to "תיירים", 2 to "פרימיום", 3 to "עסקים", 4 to "ראשונה")
+
+// ======================================================================= Storage
+
+class WatchStore(ctx: Context) {
+    private val prefs = ctx.getSharedPreferences("flights", Context.MODE_PRIVATE)
+
+    var apiKey: String
+        get() = prefs.getString("api_key", "") ?: ""
+        set(v) = prefs.edit().putString("api_key", v.trim()).apply()
+
+    var notify: Boolean
+        get() = prefs.getBoolean("notify", true)
+        set(v) = prefs.edit().putBoolean("notify", v).apply()
+
+    @Synchronized
+    fun all(): List<Watch> = runCatching {
+        val a = JSONArray(prefs.getString("watches", "[]"))
+        (0 until a.length()).mapNotNull { a.optJSONObject(it)?.let(::watchFrom) }
+    }.getOrDefault(emptyList())
+
+    @Synchronized
+    fun saveAll(list: List<Watch>) {
+        prefs.edit().putString("watches", JSONArray(list.map(::watchJson)).toString()).apply()
+    }
+
+    @Synchronized
+    fun put(w: Watch) {
+        val list = all()
+        saveAll(if (list.any { it.id == w.id }) list.map { if (it.id == w.id) w else it } else list + w)
+    }
+
+    @Synchronized
+    fun remove(id: String) = saveAll(all().filter { it.id != id })
+
+    // ---- JSON
+
+    private fun offerJson(o: Offer) = JSONObject().put("p", o.price).put("a", o.airlines).put("f", o.flightNumbers)
+        .put("d", o.depart).put("r", o.arrive).put("s", o.stops).put("m", o.minutes)
+
+    private fun offerFrom(o: JSONObject) = Offer(o.optInt("p"), o.optString("a"), o.optString("f"),
+        o.optString("d"), o.optString("r"), o.optInt("s"), o.optInt("m"))
+
+    private fun resultJson(r: CheckResult) = JSONObject().put("at", r.at).put("lowest", r.lowest ?: -1)
+        .put("offers", JSONArray(r.offers.map(::offerJson))).put("url", r.url ?: "").put("level", r.level ?: "")
+        .put("tl", r.typicalLow ?: -1).put("th", r.typicalHigh ?: -1).put("error", r.error ?: "")
+
+    private fun resultFrom(o: JSONObject): CheckResult {
+        val offers = o.optJSONArray("offers")
+        return CheckResult(
+            o.optLong("at"), o.optInt("lowest", -1).takeIf { it >= 0 },
+            offers?.let { a -> (0 until a.length()).mapNotNull { a.optJSONObject(it)?.let(::offerFrom) } } ?: emptyList(),
+            o.optString("url").ifBlank { null }, o.optString("level").ifBlank { null },
+            o.optInt("tl", -1).takeIf { it >= 0 }, o.optInt("th", -1).takeIf { it >= 0 },
+            o.optString("error").ifBlank { null },
+        )
+    }
+
+    private fun watchJson(w: Watch) = JSONObject()
+        .put("id", w.id).put("from", w.from).put("to", w.to)
+        .put("out", w.outbound.toString()).put("ret", w.ret?.toString() ?: "")
+        .put("adults", w.adults).put("children", w.children).put("cabin", w.cabin)
+        .put("nonstop", w.nonstop).put("elal", w.elalOnly).put("target", w.target).put("active", w.active)
+        .put("notified", w.notifiedPrice ?: -1)
+        .put("history", JSONArray(w.history.takeLast(120).map { JSONObject().put("d", it.day).put("p", it.price ?: -1) }))
+        .apply { w.last?.let { put("last", resultJson(it)) } }
+
+    private fun watchFrom(o: JSONObject): Watch? = runCatching {
+        val h = o.optJSONArray("history")
+        Watch(
+            o.getString("id"), o.optString("from", "TLV"), o.optString("to"),
+            LocalDate.parse(o.getString("out")), o.optString("ret").ifBlank { null }?.let(LocalDate::parse),
+            o.optInt("adults", 1), o.optInt("children"), o.optInt("cabin", 1),
+            o.optBoolean("nonstop"), o.optBoolean("elal", true), o.optInt("target"), o.optBoolean("active", true),
+            o.optInt("notified", -1).takeIf { it >= 0 },
+            h?.let { a -> (0 until a.length()).mapNotNull { a.optJSONObject(it) }.map { PricePoint(it.optString("d"), it.optInt("p", -1).takeIf { p -> p >= 0 }) } } ?: emptyList(),
+            o.optJSONObject("last")?.let(::resultFrom),
+        )
+    }.getOrNull()
+}
+
+// ======================================================================= Google Flights through SerpApi
+
+class FlightException(message: String) : Exception(message)
+
+object SerpApi {
+    private fun enc(s: String) = URLEncoder.encode(s, "UTF-8")
+
+    private fun get(url: String): Pair<Int, String> {
+        val conn = URL(url).openConnection() as? HttpsURLConnection ?: throw FlightException("HTTPS only")
+        try {
+            conn.connectTimeout = 20_000
+            conn.readTimeout = 60_000
+            conn.setRequestProperty("User-Agent", "BarkanFlights/${BuildConfig.VERSION_NAME}")
+            val code = conn.responseCode
+            val stream = if (code in 200..299) conn.inputStream else conn.errorStream
+            return code to (stream?.bufferedReader()?.use { it.readText().take(5_000_000) } ?: "")
+        } finally {
+            conn.disconnect()
+        }
+    }
+
+    private fun errorOf(code: Int, body: String): String {
+        val msg = runCatching { JSONObject(body).optString("error") }.getOrNull().orEmpty()
+        return when {
+            code == 401 || msg.contains("Invalid API key", true) -> "מפתח SerpApi לא תקין. בדוק אותו בהגדרות."
+            code == 429 || msg.contains("run out of searches", true) -> "נגמרו החיפושים החינמיים של החודש ב-SerpApi."
+            msg.isNotBlank() -> "SerpApi: $msg"
+            else -> "שגיאה $code מ-SerpApi."
+        }
+    }
+
+    /** Searches left this month (this call is free and does not use a search). */
+    suspend fun searchesLeft(key: String): Pair<Int, Int> = withContext(Dispatchers.IO) {
+        val (code, body) = get("https://serpapi.com/account.json?api_key=${enc(key)}")
+        if (code != HttpURLConnection.HTTP_OK) throw FlightException(errorOf(code, body))
+        val o = JSONObject(body)
+        o.optInt("plan_searches_left", o.optInt("total_searches_left")) to o.optInt("searches_per_month")
+    }
+
+    /** One Google Flights search with the watch's parameters (uses one search of the monthly quota). */
+    suspend fun check(key: String, w: Watch): CheckResult = withContext(Dispatchers.IO) {
+        if (key.isBlank()) throw FlightException("חסר מפתח SerpApi. הוסף אותו בהגדרות.")
+        val url = buildString {
+            append("https://serpapi.com/search.json?engine=google_flights&hl=en&gl=il&currency=ILS")
+            append("&departure_id=").append(enc(w.from))
+            append("&arrival_id=").append(enc(w.to))
+            append("&outbound_date=").append(w.outbound)
+            if (w.ret != null) append("&type=1&return_date=").append(w.ret) else append("&type=2")
+            append("&adults=").append(w.adults)
+            if (w.children > 0) append("&children=").append(w.children)
+            append("&travel_class=").append(w.cabin)
+            if (w.nonstop) append("&stops=1")
+            if (w.elalOnly) append("&include_airlines=LY")
+            append("&api_key=").append(enc(key))
+        }
+        val (code, body) = get(url)
+        if (code != HttpURLConnection.HTTP_OK) throw FlightException(errorOf(code, body))
+        val o = JSONObject(body)
+        o.optString("error").takeIf { it.isNotBlank() }?.let { err ->
+            // "Google Flights hasn't returned any results" is a normal answer: no flights match
+            if (err.contains("hasn't returned any results", true) || err.contains("no results", true)) {
+                return@withContext CheckResult(System.currentTimeMillis(), null, emptyList(),
+                    o.optJSONObject("search_metadata")?.optString("google_flights_url"), null, null, null, null)
+            }
+            throw FlightException(errorOf(code, body))
+        }
+        val offers = (listOf("best_flights", "other_flights")).flatMap { k ->
+            val a = o.optJSONArray(k) ?: JSONArray()
+            (0 until a.length()).mapNotNull { i -> a.optJSONObject(i)?.let(::offer) }
+        }.distinctBy { it.flightNumbers + it.depart + it.price }.sortedBy { it.price }
+        val insights = o.optJSONObject("price_insights")
+        val range = insights?.optJSONArray("typical_price_range")
+        CheckResult(
+            System.currentTimeMillis(),
+            offers.firstOrNull()?.price ?: insights?.optInt("lowest_price")?.takeIf { it > 0 },
+            offers.take(15),
+            o.optJSONObject("search_metadata")?.optString("google_flights_url")?.takeIf { it.startsWith("https://") },
+            insights?.optString("price_level")?.takeIf { it.isNotBlank() },
+            range?.optInt(0)?.takeIf { it > 0 }, range?.optInt(1)?.takeIf { it > 0 },
+            null,
+        )
+    }
+
+    private fun offer(o: JSONObject): Offer? {
+        val price = o.optInt("price").takeIf { it > 0 } ?: return null
+        val legs = o.optJSONArray("flights") ?: return null
+        val list = (0 until legs.length()).mapNotNull { legs.optJSONObject(it) }
+        if (list.isEmpty()) return null
+        return Offer(
+            price,
+            list.map { it.optString("airline") }.filter { it.isNotBlank() }.distinct().joinToString(", "),
+            list.map { it.optString("flight_number") }.filter { it.isNotBlank() }.joinToString(", "),
+            list.first().optJSONObject("departure_airport")?.optString("time") ?: "",
+            list.last().optJSONObject("arrival_airport")?.optString("time") ?: "",
+            list.size - 1,
+            o.optInt("total_duration"),
+        )
+    }
+}
+
+/** Runs one check and stores the result and the day's price in the watch's history. */
+suspend fun runCheck(store: WatchStore, w: Watch): Watch {
+    val result = try {
+        SerpApi.check(store.apiKey, w)
+    } catch (e: Exception) {
+        if (e is kotlinx.coroutines.CancellationException) throw e
+        val msg = (e as? FlightException)?.message ?: "אין חיבור לאינטרנט, או ש-SerpApi לא עונה."
+        CheckResult(System.currentTimeMillis(), null, emptyList(), w.last?.url, null, null, null, msg)
+    }
+    val updated = if (result.error != null) {
+        w.copy(last = result.copy(offers = w.last?.offers.orEmpty(), lowest = w.last?.lowest))
+    } else {
+        val today = LocalDate.now().toString()
+        w.copy(last = result, history = w.history.filter { it.day != today } + PricePoint(today, result.lowest))
+    }
+    store.put(updated)
+    return updated
+}
