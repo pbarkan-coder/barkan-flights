@@ -123,9 +123,15 @@ class WatchStore(ctx: Context) {
 
     /** Version 1.0.2 stored total prices in ₪: start over in dollars per passenger. */
     fun migrate() {
-        if (prefs.contains("currency")) return
-        prefs.edit().putString("currency", "USD").apply()
-        saveAll(all().map { it.copy(history = emptyList(), last = null, notifiedPrice = null) })
+        if (!prefs.contains("currency")) {
+            prefs.edit().putString("currency", "USD").apply()
+            saveAll(all().map { it.copy(history = emptyList(), last = null, notifiedPrice = null) })
+        }
+        // v2: prices saved before the El Al check on our side may belong to other airlines; start over
+        if (prefs.getInt("data_v", 1) < 2) {
+            saveAll(all().map { it.copy(history = emptyList(), last = null, notifiedPrice = null, combos = emptyList(), cursor = 0) })
+            prefs.edit().putInt("data_v", 2).apply()
+        }
     }
 
     /** 1 or 2 checks a day. */
