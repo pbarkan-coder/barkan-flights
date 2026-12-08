@@ -405,7 +405,7 @@ private suspend fun runFlexCheck(store: WatchStore, w: Watch, allDates: Boolean 
     val fresh = batch.mapNotNull { (o, r) ->
         try {
             val res = SerpApi.check(store.apiKey, w.copy(outbound = o, ret = r, flex = false), store.currency)
-            Combo(o, r, res.lowest, now, res.url, res.offers.take(3))
+            Combo(o, r, res.lowest, now, res.url, res.offers.take(6))
         } catch (e: Exception) {
             if (e is kotlinx.coroutines.CancellationException) throw e
             error = (e as? FlightException)?.message ?: "אין חיבור לאינטרנט, או ש-SerpApi לא עונה."

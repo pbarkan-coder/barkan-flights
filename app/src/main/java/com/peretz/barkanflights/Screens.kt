@@ -240,6 +240,12 @@ private fun WatchCard(w: Watch, busy: Boolean, onOpen: () -> Unit, onCheck: () -
                             Text(money(price), fontSize = 24.sp, fontWeight = FontWeight.Bold, color = if (hit) Green else Color.Black)
                             Text(" לנוסע" + if (w.bagExtra > 0) ", כולל מזוודה" else "", fontSize = 13.sp, color = Color.Gray)
                         }
+                    }
+                    last?.offers?.firstOrNull()?.let { o ->
+                        Text(offerLine(o), fontSize = 13.sp, color = Color.DarkGray, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                    }
+                    when {
+                        price != null -> {}
                         last != null && last.error == null -> Text("לא נמצאו טיסות מתאימות", color = Color.Gray)
                         else -> Text("עוד לא נבדק", color = Color.Gray)
                     }
@@ -341,15 +347,13 @@ private fun FlexTable(w: Watch) {
     val known = w.combos.associateBy { it.key }
     val rows = w.allDates().map { (o, r) -> known["$o|${r ?: ""}"] ?: Combo(o, r, null, 0L, null, emptyList()) }
         .sortedWith(compareBy<Combo>({ it.price == null }, { it.price ?: 0 }, { it.out }))
+    var open by remember { mutableStateOf<String?>(null) }
     Text("כל התאריכים", fontWeight = FontWeight.Bold, fontSize = 17.sp)
-    Text("לחיצה על שורה פותחת אותה ב-Google Flights.", fontSize = 12.sp, color = Color.Gray)
+    Text("לחיצה על שורה מציגה את הטיסות בתאריכים האלה.", fontSize = 12.sp, color = Color.Gray)
     rows.forEach { c ->
         val p: Int? = c.price
-        Row(
-            Modifier.fillMaxWidth().clickable {
-                openUrl(ctx, c.url ?: googleUrl(w.copy(flex = false, outbound = c.out, ret = c.ret, last = null)))
-            }.padding(vertical = 4.dp),
-        ) {
+        Column(Modifier.fillMaxWidth().clickable { open = if (open == c.key) null else c.key }.padding(vertical = 4.dp)) {
+        Row(Modifier.fillMaxWidth()) {
             Text(comboDates(c), Modifier.weight(1f), fontSize = 14.sp)
             Text(
                 when {
@@ -361,9 +365,23 @@ private fun FlexTable(w: Watch) {
                 color = if (p != null && w.target > 0 && w.perPax(p) <= w.target) Green else Color.Black,
             )
         }
+        c.offers.firstOrNull()?.let { Text(offerLine(it), fontSize = 12.sp, color = Color.DarkGray, maxLines = 1, overflow = TextOverflow.Ellipsis) }
+        if (open == c.key) {
+            Column(Modifier.padding(top = 6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                if (c.offers.isEmpty()) Text(if (c.at == 0L) "עוד לא נבדק." else "לא נמצאו טיסות.", fontSize = 13.sp, color = Color.Gray)
+                c.offers.forEach { o -> OfferRow(o, w) }
+                TextButton(onClick = { openUrl(ctx, c.url ?: googleUrl(w.copy(flex = false, outbound = c.out, ret = c.ret, last = null))) }) {
+                    Text("פתח את התאריכים האלה ב-Google Flights")
+                }
+            }
+        }
+        }
     }
     HorizontalDivider()
 }
+
+/** "El Al · LY 2371" (airline and flight numbers of one offer). */
+private fun offerLine(o: Offer) = listOf(o.airlines, o.flightNumbers).filter { it.isNotBlank() }.joinToString(" · ")
 
 @Composable
 private fun OfferRow(o: Offer, w: Watch) {
