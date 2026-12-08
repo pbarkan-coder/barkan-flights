@@ -238,7 +238,7 @@ private fun WatchCard(w: Watch, busy: Boolean, onOpen: () -> Unit, onCheck: () -
                     when {
                         price != null -> Row(verticalAlignment = Alignment.Bottom) {
                             Text(money(price), fontSize = 24.sp, fontWeight = FontWeight.Bold, color = if (hit) Green else Color.Black)
-                            Text(" לנוסע" + if (w.bagExtra > 0) ", כולל מזוודה" else "", fontSize = 13.sp, color = Color.Gray)
+                            Text(" לנוסע" + if (w.bagExtra > 0) ", כולל Classic" else "", fontSize = 13.sp, color = Color.Gray)
                         }
                     }
                     last?.offers?.firstOrNull()?.let { o ->
@@ -276,7 +276,7 @@ private fun DetailsDialog(w: Watch, busy: Boolean, onClose: () -> Unit, onCheck:
             Text(datesLine(w), fontSize = 16.sp)
             Text(peopleLine(w) + " · " + filtersLine(w), fontSize = 14.sp, color = Color.DarkGray)
             Text((if (w.target > 0) "מחיר יעד: ${money(w.target)} לנוסע" else "בלי מחיר יעד") +
-                (if (w.bagExtra > 0) ". המחירים כוללים תוספת מזוודה של ${money(w.bagExtra)} לנוסע." else ""), fontSize = 14.sp)
+                (if (w.bagExtra > 0) ". המחירים כוללים תוספת מעבר ל-Classic של ${money(w.bagExtra)} לנוסע." else ""), fontSize = 14.sp)
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 Button(enabled = !busy && !w.expired, onClick = onCheck) { Text(if (busy) "בודק..." else "בדוק עכשיו") }
                 OutlinedButton(onClick = { openUrl(ctx, googleUrl(w)) }) { Text("פתח ב-Google Flights") }
@@ -302,14 +302,14 @@ private fun DetailsDialog(w: Watch, busy: Boolean, onClose: () -> Unit, onCheck:
                     Text(
                         listOfNotNull(
                             level?.let { "לפי Google המחיר עכשיו $it" },
-                            if (last.typicalLow != null && last.typicalHigh != null) "טווח רגיל: ${money(w.perPaxNoBag(last.typicalLow))} עד ${money(w.perPaxNoBag(last.typicalHigh))} לנוסע, בלי מזוודה" else null,
+                            if (last.typicalLow != null && last.typicalHigh != null) "טווח רגיל: ${money(w.perPaxNoBag(last.typicalLow))} עד ${money(w.perPaxNoBag(last.typicalHigh))} לנוסע, Lite" else null,
                         ).joinToString(". "),
                         fontSize = 14.sp,
                     )
                 }
                 if (w.flex) FlexTable(w)
                 Text(if (w.flex) "הטיסות בתאריכים הזולים" else "הטיסות הזולות", fontWeight = FontWeight.Bold, fontSize = 17.sp)
-                Text("המחירים לנוסע" + (if (w.ret != null) ", הלוך-חזור" else "") + (if (w.bagExtra > 0) ", כולל תוספת המזוודה" else "") +
+                Text("המחירים לנוסע" + (if (w.ret != null) ", הלוך-חזור" else "") + (if (w.bagExtra > 0) ", כולל תוספת ה-Classic" else "") +
                     (if (w.ret != null) ". מוצגות טיסות ההלוך. את החזור בוחרים ב-Google Flights." else "."), fontSize = 12.sp, color = Color.Gray)
                 if (last.offers.isEmpty()) Text("לא נמצאו טיסות שמתאימות לפילטרים.", color = Color.Gray)
                 last.offers.forEach { o -> OfferRow(o, w) }
@@ -493,18 +493,18 @@ private fun EditDialog(start: Watch, isNew: Boolean, checksPerDay: Int, onClose:
                 keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
                 modifier = Modifier.fillMaxWidth(),
             )
-            Text("תקבל התראה כשהמחיר הזול ביותר לנוסע, כולל תוספת המזוודה, יהיה במחיר הזה או פחות.", fontSize = 13.sp, color = Color.Gray)
-            Label("מזוודה")
+            Text("תקבל התראה כשהמחיר הזול ביותר לנוסע, כולל תוספת ה-Classic, יהיה במחיר הזה או פחות.", fontSize = 13.sp, color = Color.Gray)
+            Label("מעבר ל-Classic")
             OutlinedTextField(
                 value = bagText,
                 onValueChange = { t -> bagText = t.filter { it.isDigit() }.take(5) },
-                label = { Text("תוספת מזוודה לנוסע, ${Money.symbol}" + if (w.ret != null) " (הלוך וחזור יחד)" else "") },
+                label = { Text("תוספת Lite ל-Classic לנוסע, ${Money.symbol}" + if (w.ret != null) " (הלוך וחזור יחד)" else "") },
                 singleLine = true,
                 keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
                 modifier = Modifier.fillMaxWidth(),
             )
             Text("Google Flights מציג את המחיר הזול ביותר, שבאל על הוא בדרך כלל Lite בלי מזוודה. " +
-                "כתוב כאן כמה עולה לך המעבר ל-Classic או ל-Flex עם מזוודה, והסכום יתווסף לכל מחיר. השאר ריק אם אין צורך.",
+                "כתוב כאן כמה עולה המעבר מ-Lite ל-Classic (מזוודה ובחירת מושב), והסכום יתווסף לכל מחיר. השאר ריק אם אין צורך.",
                 fontSize = 13.sp, color = Color.Gray)
             SwitchRow("בדיקה יומית פעילה", w.active) { w = w.copy(active = it) }
 
