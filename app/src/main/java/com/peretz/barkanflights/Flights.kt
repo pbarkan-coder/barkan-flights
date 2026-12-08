@@ -48,13 +48,26 @@ data class Watch(
     val cabin: Int = 1,             // 1 economy, 2 premium economy, 3 business, 4 first
     val nonstop: Boolean = true,
     val elalOnly: Boolean = true,
-    val target: Int = 0,            // ₪, total for all passengers
+    val target: Int = 0,            // per passenger, in the app's currency, including the bag add-on
     val active: Boolean = true,
     val notifiedPrice: Int? = null, // the last price we already notified about
     val history: List<PricePoint> = emptyList(),
     val last: CheckResult? = null,
+    val bagExtra: Int = 0,          // per passenger: the price of a checked bag (e.g. El Al Lite to Classic/Flex)
 ) {
     val expired get() = outbound.isBefore(LocalDate.now())
+    val pax get() = (adults + children).coerceAtLeast(1)
+
+    /** Google Flights prices are for all passengers together: the price per passenger, plus the bag add-on. */
+    fun perPax(total: Int) = (total + pax - 1) / pax + bagExtra
+    fun perPaxNoBag(total: Int) = (total + pax - 1) / pax
+}
+
+/** The currency symbol used on screen and in notifications. */
+object Money {
+    @Volatile var symbol = "$"
+    fun of(currency: String) = if (currency == "ILS") "₪" else "$"
+    fun fmt(n: Int): String = symbol + java.text.NumberFormat.getIntegerInstance(java.util.Locale.US).format(n)
 }
 
 val cabinNames = mapOf(1 to "תיירים", 2 to "פרימיום", 3 to "עסקים", 4 to "ראשונה")
@@ -67,6 +80,22 @@ class WatchStore(ctx: Context) {
     var apiKey: String
         get() = prefs.getString("api_key", "") ?: ""
         set(v) = prefs.edit().putString("api_key", v.trim()).apply()
+
+    /** "USD" or "ILS". Changing it clears the stored prices, which were in the other currency. */
+    var currency: String
+        get() = prefs.getString("currency", "USD") ?: "USD"
+        set(v) {
+            if (v == currency) return
+            prefs.edit().putString("currency", v).apply()
+            saveAll(all().map { it.copy(history = emptyList(), last = null, notifiedPrice = null) })
+        }
+
+    /** Version 1.0.2 stored total prices in ₪: start over in dollars per passenger. */
+    fun migrate() {
+        if (prefs.contains("currency")) return
+        prefs.edit().putString("currency", "USD").apply()
+        saveAll(all().map { it.copy(history = emptyList(), last = null, notifiedPrice = null) })
+    }
 
     var notify: Boolean
         get() = prefs.getBoolean("notify", true)
@@ -120,7 +149,7 @@ class WatchStore(ctx: Context) {
         .put("out", w.outbound.toString()).put("ret", w.ret?.toString() ?: "")
         .put("adults", w.adults).put("children", w.children).put("cabin", w.cabin)
         .put("nonstop", w.nonstop).put("elal", w.elalOnly).put("target", w.target).put("active", w.active)
-        .put("notified", w.notifiedPrice ?: -1)
+        .put("notified", w.notifiedPrice ?: -1).put("bag", w.bagExtra)
         .put("history", JSONArray(w.history.takeLast(120).map { JSONObject().put("d", it.day).put("p", it.price ?: -1) }))
         .apply { w.last?.let { put("last", resultJson(it)) } }
 
@@ -134,6 +163,7 @@ class WatchStore(ctx: Context) {
             o.optInt("notified", -1).takeIf { it >= 0 },
             h?.let { a -> (0 until a.length()).mapNotNull { a.optJSONObject(it) }.map { PricePoint(it.optString("d"), it.optInt("p", -1).takeIf { p -> p >= 0 }) } } ?: emptyList(),
             o.optJSONObject("last")?.let(::resultFrom),
+            o.optInt("bag"),
         )
     }.getOrNull()
 }
@@ -178,10 +208,10 @@ object SerpApi {
     }
 
     /** One Google Flights search with the watch's parameters (uses one search of the monthly quota). */
-    suspend fun check(key: String, w: Watch): CheckResult = withContext(Dispatchers.IO) {
+    suspend fun check(key: String, w: Watch, currency: String): CheckResult = withContext(Dispatchers.IO) {
         if (key.isBlank()) throw FlightException("חסר מפתח SerpApi. הוסף אותו בהגדרות.")
         val url = buildString {
-            append("https://serpapi.com/search.json?engine=google_flights&hl=en&gl=il&currency=ILS")
+            append("https://serpapi.com/search.json?engine=google_flights&hl=en&gl=il&currency=").append(currency)
             append("&departure_id=").append(enc(w.from))
             append("&arrival_id=").append(enc(w.to))
             append("&outbound_date=").append(w.outbound)
@@ -241,7 +271,7 @@ object SerpApi {
 /** Runs one check and stores the result and the day's price in the watch's history. */
 suspend fun runCheck(store: WatchStore, w: Watch): Watch {
     val result = try {
-        SerpApi.check(store.apiKey, w)
+        SerpApi.check(store.apiKey, w, store.currency)
     } catch (e: Exception) {
         if (e is kotlinx.coroutines.CancellationException) throw e
         val msg = (e as? FlightException)?.message ?: "אין חיבור לאינטרנט, או ש-SerpApi לא עונה."

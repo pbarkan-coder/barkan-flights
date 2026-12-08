@@ -32,13 +32,14 @@ class PriceWorker(ctx: Context, params: WorkerParameters) : CoroutineWorker(ctx,
         val ctx = applicationContext
         val store = WatchStore(ctx)
         if (store.apiKey.isBlank()) return Result.success()
+        Money.symbol = Money.of(store.currency)
         val today = java.time.LocalDate.now().toString()
         for (w in store.all()) {
             if (!w.active || w.expired || w.to.isBlank()) continue
             // Already checked today (for example with "בדוק עכשיו"): don't spend another search
             if (w.history.any { it.day == today } && w.last?.error == null) continue
             val updated = runCheck(store, w)
-            val price = updated.last?.lowest ?: continue
+            val price = updated.last?.lowest?.let { updated.perPax(it) } ?: continue
             if (updated.last?.error != null || updated.target <= 0 || price > updated.target) continue
             if (updated.notifiedPrice != null && price >= updated.notifiedPrice) continue
             if (store.notify) notifyPrice(ctx, updated, price)
@@ -51,7 +52,7 @@ class PriceWorker(ctx: Context, params: WorkerParameters) : CoroutineWorker(ctx,
         private const val CHANNEL = "prices"
         private const val WORK = "daily-prices"
 
-        fun money(n: Int): String = "₪" + NumberFormat.getIntegerInstance(Locale.US).format(n)
+        fun money(n: Int): String = Money.fmt(n)
 
         fun schedule(ctx: Context) {
             val req = PeriodicWorkRequestBuilder<PriceWorker>(24, TimeUnit.HOURS)
@@ -72,7 +73,7 @@ class PriceWorker(ctx: Context, params: WorkerParameters) : CoroutineWorker(ctx,
             )
             val n = NotificationCompat.Builder(ctx, CHANNEL)
                 .setSmallIcon(android.R.drawable.ic_menu_send)
-                .setContentTitle("נמצאה טיסה במחיר היעד: ${money(price)}")
+                .setContentTitle("נמצאה טיסה במחיר היעד: ${money(price)} לנוסע")
                 .setContentText("${placeName(w.from)} ← ${placeName(w.to)}, ${w.outbound.format(dayFmt)} (יעד ${money(w.target)})")
                 .setContentIntent(open)
                 .setAutoCancel(true)

@@ -85,6 +85,7 @@ private fun googleUrl(w: Watch): String = w.last?.url ?: run {
 fun App(store: WatchStore) {
     val ctx = LocalContext.current
     val scope = rememberCoroutineScope()
+    Money.symbol = Money.of(store.currency)
     var watches by remember { mutableStateOf(store.all()) }
     var editing by remember { mutableStateOf<Watch?>(null) }
     var showing by remember { mutableStateOf<String?>(null) }
@@ -111,7 +112,7 @@ fun App(store: WatchStore) {
         checking = checking + w.id
         scope.launch {
             val updated = runCheck(store, w)
-            val price = updated.last?.lowest
+            val price = updated.last?.lowest?.let { updated.perPax(it) }
             if (updated.last?.error == null && price != null && updated.target > 0 && price <= updated.target &&
                 (updated.notifiedPrice == null || price < updated.notifiedPrice)
             ) store.put(updated.copy(notifiedPrice = price))
@@ -198,7 +199,7 @@ fun App(store: WatchStore) {
 @Composable
 private fun WatchCard(w: Watch, busy: Boolean, onOpen: () -> Unit, onCheck: () -> Unit) {
     val last = w.last
-    val price = last?.lowest
+    val price = last?.lowest?.let { w.perPax(it) }
     val hit = price != null && w.target > 0 && price <= w.target
     Card(
         Modifier.fillMaxWidth().padding(horizontal = 10.dp, vertical = 5.dp).clickable(onClick = onOpen),
@@ -221,7 +222,10 @@ private fun WatchCard(w: Watch, busy: Boolean, onOpen: () -> Unit, onCheck: () -
             Row(verticalAlignment = Alignment.Bottom, modifier = Modifier.padding(top = 4.dp)) {
                 Column(Modifier.weight(1f)) {
                     when {
-                        price != null -> Text(money(price), fontSize = 24.sp, fontWeight = FontWeight.Bold, color = if (hit) Green else Color.Black)
+                        price != null -> Row(verticalAlignment = Alignment.Bottom) {
+                            Text(money(price), fontSize = 24.sp, fontWeight = FontWeight.Bold, color = if (hit) Green else Color.Black)
+                            Text(" לנוסע" + if (w.bagExtra > 0) ", כולל מזוודה" else "", fontSize = 13.sp, color = Color.Gray)
+                        }
                         last != null && last.error == null -> Text("לא נמצאו טיסות מתאימות", color = Color.Gray)
                         else -> Text("עוד לא נבדק", color = Color.Gray)
                     }
@@ -250,7 +254,8 @@ private fun DetailsDialog(w: Watch, busy: Boolean, onClose: () -> Unit, onCheck:
         Column(Modifier.verticalScroll(rememberScrollState()).padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             Text(datesLine(w), fontSize = 16.sp)
             Text(peopleLine(w) + " · " + filtersLine(w), fontSize = 14.sp, color = Color.DarkGray)
-            Text(if (w.target > 0) "מחיר יעד: ${money(w.target)}" else "בלי מחיר יעד", fontSize = 14.sp)
+            Text((if (w.target > 0) "מחיר יעד: ${money(w.target)} לנוסע" else "בלי מחיר יעד") +
+                (if (w.bagExtra > 0) ". המחירים כוללים תוספת מזוודה של ${money(w.bagExtra)} לנוסע." else ""), fontSize = 14.sp)
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 Button(enabled = !busy && !w.expired, onClick = onCheck) { Text(if (busy) "בודק..." else "בדוק עכשיו") }
                 OutlinedButton(onClick = { openUrl(ctx, googleUrl(w)) }) { Text("פתח ב-Google Flights") }
@@ -270,15 +275,16 @@ private fun DetailsDialog(w: Watch, busy: Boolean, onClose: () -> Unit, onCheck:
                     Text(
                         listOfNotNull(
                             level?.let { "לפי Google המחיר עכשיו $it" },
-                            if (last.typicalLow != null && last.typicalHigh != null) "טווח רגיל: ${money(last.typicalLow)} עד ${money(last.typicalHigh)}" else null,
+                            if (last.typicalLow != null && last.typicalHigh != null) "טווח רגיל: ${money(w.perPaxNoBag(last.typicalLow))} עד ${money(w.perPaxNoBag(last.typicalHigh))} לנוסע, בלי מזוודה" else null,
                         ).joinToString(". "),
                         fontSize = 14.sp,
                     )
                 }
                 Text("הטיסות הזולות", fontWeight = FontWeight.Bold, fontSize = 17.sp)
-                if (w.ret != null) Text("המחיר הוא הלוך-חזור לכל הנוסעים. מוצגות טיסות ההלוך. את החזור בוחרים ב-Google Flights.", fontSize = 12.sp, color = Color.Gray)
+                Text("המחירים לנוסע" + (if (w.ret != null) ", הלוך-חזור" else "") + (if (w.bagExtra > 0) ", כולל תוספת המזוודה" else "") +
+                    (if (w.ret != null) ". מוצגות טיסות ההלוך. את החזור בוחרים ב-Google Flights." else "."), fontSize = 12.sp, color = Color.Gray)
                 if (last.offers.isEmpty()) Text("לא נמצאו טיסות שמתאימות לפילטרים.", color = Color.Gray)
-                last.offers.forEach { o -> OfferRow(o, w.target) }
+                last.offers.forEach { o -> OfferRow(o, w) }
             } else {
                 Text("עוד לא נבדק. לחץ \"בדוק עכשיו\".", color = Color.Gray)
             }
@@ -293,7 +299,7 @@ private fun DetailsDialog(w: Watch, busy: Boolean, onClose: () -> Unit, onCheck:
                     val arrow = if (now == null || before == null) "" else if (now < before) " ↓" else if (now > before) " ↑" else ""
                     Row {
                         Text(runCatching { LocalDate.parse(p.day).format(dayFmt) }.getOrDefault(p.day), Modifier.weight(1f), fontSize = 14.sp)
-                        Text((p.price?.let { money(it) } ?: "אין טיסות") + arrow, fontSize = 14.sp,
+                        Text((p.price?.let { money(w.perPax(it)) } ?: "אין טיסות") + arrow, fontSize = 14.sp,
                             color = when {
                                 arrow == " ↓" -> Green
                                 arrow == " ↑" -> Color(0xFFC62828)
@@ -307,13 +313,15 @@ private fun DetailsDialog(w: Watch, busy: Boolean, onClose: () -> Unit, onCheck:
 }
 
 @Composable
-private fun OfferRow(o: Offer, target: Int) {
+private fun OfferRow(o: Offer, w: Watch) {
+    val target = w.target
+    val price = w.perPax(o.price)
     fun time(s: String) = s.substringAfter(' ', s)
     fun day(s: String) = runCatching { LocalDate.parse(s.substringBefore(' ')).format(DateTimeFormatter.ofPattern("dd/MM")) }.getOrDefault("")
     Card(Modifier.fillMaxWidth(), colors = CardDefaults.cardColors(containerColor = Color.White)) {
         Column(Modifier.padding(10.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
-                Text(money(o.price), fontWeight = FontWeight.Bold, fontSize = 18.sp, color = if (target > 0 && o.price <= target) Green else Color.Black)
+                Text(money(price), fontWeight = FontWeight.Bold, fontSize = 18.sp, color = if (target > 0 && price <= target) Green else Color.Black)
                 Spacer(Modifier.width(10.dp))
                 Text(o.airlines, Modifier.weight(1f), fontSize = 14.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
             }
@@ -337,6 +345,7 @@ private fun OfferRow(o: Offer, target: Int) {
 private fun EditDialog(start: Watch, isNew: Boolean, onClose: () -> Unit, onSave: (Watch) -> Unit) {
     var w by remember { mutableStateOf(start) }
     var targetText by remember { mutableStateOf(if (start.target > 0) start.target.toString() else "") }
+    var bagText by remember { mutableStateOf(if (start.bagExtra > 0) start.bagExtra.toString() else "") }
     var pickAirport by remember { mutableStateOf<Boolean?>(null) }   // true: from, false: to
     var pickDate by remember { mutableStateOf<Boolean?>(null) }      // true: outbound, false: return
     val problem = when {
@@ -382,18 +391,30 @@ private fun EditDialog(start: Watch, isNew: Boolean, onClose: () -> Unit, onSave
             OutlinedTextField(
                 value = targetText,
                 onValueChange = { t -> targetText = t.filter { it.isDigit() }.take(7) },
-                label = { Text("₪ לכל הנוסעים יחד") },
+                label = { Text("${Money.symbol} לנוסע") },
                 singleLine = true,
                 keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
                 modifier = Modifier.fillMaxWidth(),
             )
-            Text("תקבל התראה כשהמחיר הזול ביותר שמצא Google Flights יהיה במחיר הזה או פחות.", fontSize = 13.sp, color = Color.Gray)
+            Text("תקבל התראה כשהמחיר הזול ביותר לנוסע, כולל תוספת המזוודה, יהיה במחיר הזה או פחות.", fontSize = 13.sp, color = Color.Gray)
+            Label("מזוודה")
+            OutlinedTextField(
+                value = bagText,
+                onValueChange = { t -> bagText = t.filter { it.isDigit() }.take(5) },
+                label = { Text("תוספת מזוודה לנוסע, ${Money.symbol}" + if (w.ret != null) " (הלוך וחזור יחד)" else "") },
+                singleLine = true,
+                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                modifier = Modifier.fillMaxWidth(),
+            )
+            Text("Google Flights מציג את המחיר הזול ביותר, שבאל על הוא בדרך כלל Lite בלי מזוודה. " +
+                "כתוב כאן כמה עולה לך המעבר ל-Classic או ל-Flex עם מזוודה, והסכום יתווסף לכל מחיר. השאר ריק אם אין צורך.",
+                fontSize = 13.sp, color = Color.Gray)
             SwitchRow("בדיקה יומית פעילה", w.active) { w = w.copy(active = it) }
 
             problem?.let { Text(it, color = Color(0xFFC62828)) }
             Button(
                 enabled = problem == null,
-                onClick = { onSave(w.copy(target = targetText.toIntOrNull() ?: 0)) },
+                onClick = { onSave(w.copy(target = targetText.toIntOrNull() ?: 0, bagExtra = bagText.toIntOrNull() ?: 0)) },
                 modifier = Modifier.fillMaxWidth(),
             ) { Text(if (isNew) "שמור ובדוק עכשיו" else "שמור") }
         }
@@ -486,6 +507,7 @@ private fun SettingsDialog(store: WatchStore, onClose: () -> Unit) {
     var show by remember { mutableStateOf(false) }
     var status by remember { mutableStateOf<String?>(null) }
     var notify by remember { mutableStateOf(store.notify) }
+    var currency by remember { mutableStateOf(store.currency) }
     var busy by remember { mutableStateOf(false) }
 
     AlertDialog(
@@ -518,6 +540,18 @@ private fun SettingsDialog(store: WatchStore, onClose: () -> Unit) {
                     TextButton(onClick = { openUrl(ctx, "https://serpapi.com/manage-api-key") }) { Text("איפה המפתח?") }
                 }
                 status?.let { Text(it, fontSize = 14.sp) }
+                HorizontalDivider()
+                Text("מטבע", fontWeight = FontWeight.Bold)
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    listOf("USD" to "דולר $", "ILS" to "שקל ₪").forEach { (c, name) ->
+                        FilterChip(selected = currency == c, onClick = {
+                            currency = c
+                            store.currency = c
+                            Money.symbol = Money.of(c)
+                        }, label = { Text(name) })
+                    }
+                }
+                Text("החלפת מטבע מוחקת את המחירים שנשמרו. מחירי היעד לא מומרים, עדכן אותם בעצמך.", fontSize = 12.sp, color = Color.Gray)
                 HorizontalDivider()
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Text("התראה על מחיר יעד", Modifier.weight(1f))
