@@ -13,9 +13,9 @@ import androidx.core.app.NotificationManagerCompat
 import androidx.core.content.ContextCompat
 import androidx.work.Constraints
 import androidx.work.CoroutineWorker
-import androidx.work.ExistingPeriodicWorkPolicy
+import androidx.work.ExistingWorkPolicy
+import androidx.work.OneTimeWorkRequestBuilder
 import androidx.work.NetworkType
-import androidx.work.PeriodicWorkRequestBuilder
 import androidx.work.WorkManager
 import androidx.work.WorkerParameters
 import java.text.NumberFormat
@@ -29,13 +29,14 @@ import java.util.concurrent.TimeUnit
  */
 class PriceWorker(ctx: Context, params: WorkerParameters) : CoroutineWorker(ctx, params) {
 
-    override suspend fun doWork(): Result {
+    private suspend fun check(): Result {
         val ctx = applicationContext
         val store = WatchStore(ctx)
         if (store.apiKey.isBlank()) return Result.success()
         Money.symbol = Money.of(store.currency)
         // Skip a search checked recently (for example with "בדוק עכשיו"): don't spend another search
-        val minGap = (24L / store.checksPerDay - 2) * 3_600_000L
+        val minGap = 3 * 3_600_000L
+        store.lastRun = System.currentTimeMillis()
         val summary = mutableListOf<String>()
         for (w in store.all()) {
             if (!w.active || w.expired || w.to.isBlank()) continue
@@ -74,6 +75,13 @@ class PriceWorker(ctx: Context, params: WorkerParameters) : CoroutineWorker(ctx,
         return Result.success()
     }
 
+    override suspend fun doWork(): Result = try {
+        check()
+    } finally {
+        // Always line up the next check at the next chosen time, even after an error
+        scheduleNext(applicationContext, ExistingWorkPolicy.APPEND_OR_REPLACE)
+    }
+
     companion object {
         private const val CHANNEL = "prices"
         private const val SUMMARY_CHANNEL = "summary"
@@ -82,13 +90,22 @@ class PriceWorker(ctx: Context, params: WorkerParameters) : CoroutineWorker(ctx,
         fun money(n: Int): String = Money.fmt(n)
         fun route(w: Watch) = "${placeName(w.from)} ← ${placeName(w.to)}"
 
-        /** Every 24 or 12 hours; an existing schedule is updated when the choice changes. */
-        fun schedule(ctx: Context) {
-            val hours = 24L / WatchStore(ctx).checksPerDay
-            val req = PeriodicWorkRequestBuilder<PriceWorker>(hours, TimeUnit.HOURS)
+        private const val NEXT = "next-check"
+
+        /**
+         * One check at the next chosen time (08:00 / 17:00 by default); each check lines up
+         * the following one. [policy]: KEEP on app start, REPLACE when the times change.
+         */
+        fun scheduleNext(ctx: Context, policy: ExistingWorkPolicy = ExistingWorkPolicy.KEEP) {
+            val wm = WorkManager.getInstance(ctx)
+            wm.cancelUniqueWork(WORK)   // the old every-24-hours schedule of earlier versions
+            val next = WatchStore(ctx).nextRun()
+            val delay = (next.toInstant().toEpochMilli() - System.currentTimeMillis()).coerceAtLeast(60_000L)
+            val req = OneTimeWorkRequestBuilder<PriceWorker>()
+                .setInitialDelay(delay, TimeUnit.MILLISECONDS)
                 .setConstraints(Constraints.Builder().setRequiredNetworkType(NetworkType.CONNECTED).build())
                 .build()
-            WorkManager.getInstance(ctx).enqueueUniquePeriodicWork(WORK, ExistingPeriodicWorkPolicy.UPDATE, req)
+            wm.enqueueUniqueWork(NEXT, policy, req)
         }
 
         private fun allowed(ctx: Context) = Build.VERSION.SDK_INT < 33 ||

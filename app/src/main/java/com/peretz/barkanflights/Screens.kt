@@ -147,6 +147,9 @@ fun App(store: WatchStore) {
                     val text = buildString {
                         left?.let { (l, total) -> append("נשארו $l מתוך $total חיפושים החודש. ") }
                         val per = if (store.checksPerDay == 2) "פעמיים ביום" else "פעם ביום"
+                        val fmt = DateTimeFormatter.ofPattern("dd/MM HH:mm")
+                        if (store.lastRun > 0) append("בדיקה אחרונה: " + Instant.ofEpochMilli(store.lastRun).atZone(ZoneId.systemDefault()).format(fmt) + " · ")
+                        append("הבאה: " + store.nextRun().format(fmt) + ". ")
                         append(if (active == 1) "חיפוש פעיל אחד, נבדק $per" else "$active חיפושים פעילים, כל אחד נבדק $per")
                         append(" (כ-${active * 30 * store.checksPerDay} חיפושים בחודש).")
                     }
@@ -500,6 +503,9 @@ private fun AirportDialog(onClose: () -> Unit, onPick: (String) -> Unit) {
 
 // ======================================================================= Settings
 
+private fun hhmm(m: Int) = "%02d:%02d".format(m / 60, m % 60)
+
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun SettingsDialog(store: WatchStore, onClose: () -> Unit) {
     val ctx = LocalContext.current
@@ -510,6 +516,9 @@ private fun SettingsDialog(store: WatchStore, onClose: () -> Unit) {
     var notify by remember { mutableStateOf(store.notify) }
     var currency by remember { mutableStateOf(store.currency) }
     var perDay by remember { mutableIntStateOf(store.checksPerDay) }
+    var t1 by remember { mutableIntStateOf(store.time1) }
+    var t2 by remember { mutableIntStateOf(store.time2) }
+    var pickTime by remember { mutableIntStateOf(0) }
     var drops by remember { mutableStateOf(store.dropAlerts) }
     var summary by remember { mutableStateOf(store.dailySummary) }
     var busy by remember { mutableStateOf(false) }
@@ -563,9 +572,13 @@ private fun SettingsDialog(store: WatchStore, onClose: () -> Unit) {
                         FilterChip(selected = perDay == n, onClick = {
                             perDay = n
                             store.checksPerDay = n
-                            PriceWorker.schedule(ctx.applicationContext)
+                            PriceWorker.scheduleNext(ctx.applicationContext, androidx.work.ExistingWorkPolicy.REPLACE)
                         }, label = { Text(name) })
                     }
+                }
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    OutlinedButton(onClick = { pickTime = 1 }) { Text("שעה: " + hhmm(t1)) }
+                    if (perDay == 2) OutlinedButton(onClick = { pickTime = 2 }) { Text("שעה: " + hhmm(t2)) }
                 }
                 Text(if (perDay == 2) "כל חיפוש פעיל צורך כ-60 חיפושים בחודש." else "כל חיפוש פעיל צורך כ-30 חיפושים בחודש.",
                     fontSize = 12.sp, color = Color.Gray)
@@ -589,6 +602,24 @@ private fun SettingsDialog(store: WatchStore, onClose: () -> Unit) {
         },
         confirmButton = { TextButton(onClick = onClose) { Text("סגור") } },
     )
+    if (pickTime != 0) {
+        val start = if (pickTime == 1) t1 else t2
+        val state = rememberTimePickerState(initialHour = start / 60, initialMinute = start % 60, is24Hour = true)
+        AlertDialog(
+            onDismissRequest = { pickTime = 0 },
+            title = { Text("שעת בדיקה") },
+            text = { TimePicker(state = state) },
+            confirmButton = {
+                TextButton(onClick = {
+                    val m = state.hour * 60 + state.minute
+                    if (pickTime == 1) { t1 = m; store.time1 = m } else { t2 = m; store.time2 = m }
+                    PriceWorker.scheduleNext(ctx.applicationContext, androidx.work.ExistingWorkPolicy.REPLACE)
+                    pickTime = 0
+                }) { Text("אישור") }
+            },
+            dismissButton = { TextButton(onClick = { pickTime = 0 }) { Text("ביטול") } },
+        )
+    }
 }
 
 // ======================================================================= Shared

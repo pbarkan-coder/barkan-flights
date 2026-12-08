@@ -102,6 +102,28 @@ class WatchStore(ctx: Context) {
         get() = prefs.getInt("per_day", 1).coerceIn(1, 2)
         set(v) = prefs.edit().putInt("per_day", v.coerceIn(1, 2)).apply()
 
+    /** Check times, minutes after midnight: the first is used once a day, both twice a day. */
+    var time1: Int
+        get() = prefs.getInt("time1", 8 * 60)
+        set(v) = prefs.edit().putInt("time1", v).apply()
+    var time2: Int
+        get() = prefs.getInt("time2", 17 * 60)
+        set(v) = prefs.edit().putInt("time2", v).apply()
+
+    fun checkTimes(): List<Int> = (if (checksPerDay == 2) listOf(time1, time2) else listOf(time1)).distinct().sorted()
+
+    /** When the last automatic check ran (0: never). */
+    var lastRun: Long
+        get() = prefs.getLong("last_run", 0L)
+        set(v) = prefs.edit().putLong("last_run", v).apply()
+
+    /** The next check time after [from]. */
+    fun nextRun(from: java.time.ZonedDateTime = java.time.ZonedDateTime.now()): java.time.ZonedDateTime {
+        val day = from.toLocalDate()
+        return (0L..1L).flatMap { d -> checkTimes().map { m -> day.plusDays(d).atStartOfDay(from.zone).plusMinutes(m.toLong()) } }
+            .first { it.isAfter(from.plusSeconds(60)) }
+    }
+
     /** A notification after every check, with each search's price. */
     var dailySummary: Boolean
         get() = prefs.getBoolean("summary", true)
