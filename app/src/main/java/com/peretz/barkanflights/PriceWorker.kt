@@ -54,7 +54,7 @@ class PriceWorker(ctx: Context, params: WorkerParameters) : CoroutineWorker(ctx,
                 summary += "${route(updated)}: לא נמצאו טיסות"
                 continue
             }
-            summary += "${route(updated)}: ${money(price)}" + when {
+            summary += "${route(updated)}" + (if (updated.flex) " (${datesShort(updated)})" else "") + ": ${money(price)}" + when {
                 before == null -> ""
                 price < before -> " (ירד מ-${money(before)})"
                 price > before -> " (עלה מ-${money(before)})"
@@ -130,7 +130,7 @@ class PriceWorker(ctx: Context, params: WorkerParameters) : CoroutineWorker(ctx,
             post(ctx, w.id.hashCode(), NotificationCompat.Builder(ctx, CHANNEL)
                 .setSmallIcon(android.R.drawable.ic_menu_send)
                 .setContentTitle("המחיר ירד: ${money(price)} לנוסע (היה ${money(before)})")
-                .setContentText("${route(w)}, ${w.outbound.format(dayFmt)}" + if (w.target > 0) " · יעד ${money(w.target)}" else "")
+                .setContentText("${route(w)}, ${datesShort(w)}" + if (w.target > 0) " · יעד ${money(w.target)}" else "")
                 .setContentIntent(openApp(ctx, w.id.hashCode()))
                 .setAutoCancel(true)
                 .build())
@@ -163,7 +163,7 @@ class PriceWorker(ctx: Context, params: WorkerParameters) : CoroutineWorker(ctx,
             val n = NotificationCompat.Builder(ctx, CHANNEL)
                 .setSmallIcon(android.R.drawable.ic_menu_send)
                 .setContentTitle("נמצאה טיסה במחיר היעד: ${money(price)} לנוסע")
-                .setContentText("${route(w)}, ${w.outbound.format(dayFmt)} (יעד ${money(w.target)})")
+                .setContentText("${route(w)}, ${datesShort(w)} (יעד ${money(w.target)})")
                 .setContentIntent(open)
                 .setAutoCancel(true)
                 .build()

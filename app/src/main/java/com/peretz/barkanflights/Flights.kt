@@ -36,6 +36,11 @@ data class CheckResult(
 
 data class PricePoint(val day: String, val price: Int?)
 
+/** One date pair of a flexible search, with what the last check of it found. */
+data class Combo(val out: LocalDate, val ret: LocalDate?, val price: Int?, val at: Long, val url: String?, val offers: List<Offer>) {
+    val key get() = "$out|${ret ?: ""}"
+}
+
 /** A saved search with its fixed parameters, filters and target price. */
 data class Watch(
     val id: String = UUID.randomUUID().toString(),
@@ -54,8 +59,34 @@ data class Watch(
     val history: List<PricePoint> = emptyList(),
     val last: CheckResult? = null,
     val bagExtra: Int = 0,          // per passenger: the price of a checked bag (e.g. El Al Lite to Classic/Flex)
+    // Flexible dates: leave between [outbound] and [windowEnd], stay [minDays] to [maxDays] days
+    val flex: Boolean = false,
+    val windowEnd: LocalDate? = null,
+    val minDays: Int = 5,
+    val maxDays: Int = 8,
+    val perRun: Int = 2,            // date pairs checked in each check (each is one search)
+    val cursor: Int = 0,            // where the next check continues in the list of date pairs
+    val combos: List<Combo> = emptyList(),
 ) {
-    val expired get() = outbound.isBefore(LocalDate.now())
+    val expired get() = (if (flex) (windowEnd ?: outbound) else outbound).isBefore(LocalDate.now())
+
+    /** The date pairs to check: one for fixed dates, every departure day and trip length for flexible ones. */
+    fun allDates(): List<Pair<LocalDate, LocalDate?>> {
+        if (!flex) return listOf(outbound to ret)
+        val today = LocalDate.now()
+        val end = windowEnd ?: outbound
+        return generateSequence(outbound) { it.plusDays(1) }.takeWhile { !it.isAfter(end) }
+            .filter { !it.isBefore(today) }
+            .flatMap { d -> if (ret == null) sequenceOf(d to null) else (minDays..maxDays).asSequence().map { d to d.plusDays(it.toLong()) } }
+            .take(MAX_COMBOS).toList()
+    }
+
+    /** The cheapest date pair found so far (flexible searches). */
+    fun bestCombo(): Combo? = combos.filter { it.price != null }.minByOrNull { it.price!! }
+
+    companion object {
+        const val MAX_COMBOS = 80
+    }
     val pax get() = (adults + children).coerceAtLeast(1)
 
     /** Google Flights prices are for all passengers together: the price per passenger, plus the bag add-on. */
@@ -187,6 +218,12 @@ class WatchStore(ctx: Context) {
         .put("adults", w.adults).put("children", w.children).put("cabin", w.cabin)
         .put("nonstop", w.nonstop).put("elal", w.elalOnly).put("target", w.target).put("active", w.active)
         .put("notified", w.notifiedPrice ?: -1).put("bag", w.bagExtra)
+        .put("flex", w.flex).put("wend", w.windowEnd?.toString() ?: "").put("min", w.minDays).put("max", w.maxDays)
+        .put("per", w.perRun).put("cursor", w.cursor)
+        .put("combos", JSONArray(w.combos.map { c ->
+            JSONObject().put("o", c.out.toString()).put("r", c.ret?.toString() ?: "").put("p", c.price ?: -1)
+                .put("at", c.at).put("u", c.url ?: "").put("f", JSONArray(c.offers.map(::offerJson)))
+        }))
         .put("history", JSONArray(w.history.takeLast(120).map { JSONObject().put("d", it.day).put("p", it.price ?: -1) }))
         .apply { w.last?.let { put("last", resultJson(it)) } }
 
@@ -201,6 +238,16 @@ class WatchStore(ctx: Context) {
             h?.let { a -> (0 until a.length()).mapNotNull { a.optJSONObject(it) }.map { PricePoint(it.optString("d"), it.optInt("p", -1).takeIf { p -> p >= 0 }) } } ?: emptyList(),
             o.optJSONObject("last")?.let(::resultFrom),
             o.optInt("bag"),
+            o.optBoolean("flex"), o.optString("wend").ifBlank { null }?.let(LocalDate::parse),
+            o.optInt("min", 5), o.optInt("max", 8), o.optInt("per", 2), o.optInt("cursor"),
+            o.optJSONArray("combos")?.let { a ->
+                (0 until a.length()).mapNotNull { a.optJSONObject(it) }.map { c ->
+                    val f = c.optJSONArray("f")
+                    Combo(LocalDate.parse(c.getString("o")), c.optString("r").ifBlank { null }?.let(LocalDate::parse),
+                        c.optInt("p", -1).takeIf { it >= 0 }, c.optLong("at"), c.optString("u").ifBlank { null },
+                        f?.let { fa -> (0 until fa.length()).mapNotNull { fa.optJSONObject(it)?.let(::offerFrom) } } ?: emptyList())
+                }
+            } ?: emptyList(),
         )
     }.getOrNull()
 }
@@ -307,6 +354,7 @@ object SerpApi {
 
 /** Runs one check and stores the result and the day's price in the watch's history. */
 suspend fun runCheck(store: WatchStore, w: Watch): Watch {
+    if (w.flex) return runFlexCheck(store, w)
     val result = try {
         SerpApi.check(store.apiKey, w, store.currency)
     } catch (e: Exception) {
@@ -320,6 +368,46 @@ suspend fun runCheck(store: WatchStore, w: Watch): Watch {
         val today = LocalDate.now().toString()
         w.copy(last = result, history = w.history.filter { it.day != today } + PricePoint(today, result.lowest))
     }
+    store.put(updated)
+    return updated
+}
+
+/**
+ * A flexible search: checks the next [Watch.perRun] date pairs in turn (each one search),
+ * so that over a few checks every pair is refreshed without using up the monthly quota.
+ */
+private suspend fun runFlexCheck(store: WatchStore, w: Watch): Watch {
+    val dates = w.allDates()
+    val now = System.currentTimeMillis()
+    if (dates.isEmpty()) {
+        val u = w.copy(last = CheckResult(now, null, emptyList(), null, null, null, null, "כל תאריכי היציאה כבר עברו."))
+        store.put(u)
+        return u
+    }
+    val start = w.cursor % dates.size
+    val batch = (0 until minOf(w.perRun, dates.size)).map { dates[(start + it) % dates.size] }
+    var error: String? = null
+    val fresh = batch.mapNotNull { (o, r) ->
+        try {
+            val res = SerpApi.check(store.apiKey, w.copy(outbound = o, ret = r, flex = false), store.currency)
+            Combo(o, r, res.lowest, now, res.url, res.offers.take(3))
+        } catch (e: Exception) {
+            if (e is kotlinx.coroutines.CancellationException) throw e
+            error = (e as? FlightException)?.message ?: "אין חיבור לאינטרנט, או ש-SerpApi לא עונה."
+            null
+        }
+    }
+    val valid = dates.map { "${it.first}|${it.second ?: ""}" }.toSet()
+    val combos = (w.combos.filter { it.key in valid && fresh.none { f -> f.key == it.key } } + fresh)
+        .sortedWith(compareBy({ it.out }, { it.ret }))
+    val best = combos.filter { it.price != null }.minByOrNull { it.price!! }
+    val result = CheckResult(now, best?.price, best?.offers.orEmpty(), best?.url, null, null, null,
+        if (fresh.isEmpty()) error else null)
+    val today = LocalDate.now().toString()
+    val updated = w.copy(
+        combos = combos, cursor = start + batch.size, last = result,
+        history = if (fresh.isEmpty()) w.history else w.history.filter { it.day != today } + PricePoint(today, best?.price),
+    )
     store.put(updated)
     return updated
 }

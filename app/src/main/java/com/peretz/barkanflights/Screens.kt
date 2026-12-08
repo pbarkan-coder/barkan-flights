@@ -51,7 +51,14 @@ private fun openUrl(ctx: Context, url: String) {
 private fun route(w: Watch) = "${placeName(w.from)} ← ${placeName(w.to)}"
 
 private fun datesLine(w: Watch) =
-    w.outbound.format(dayFmt) + (w.ret?.let { " עד " + it.format(dayFmt) } ?: " (כיוון אחד)")
+    if (w.flex) {
+        "יציאה בין ${w.outbound.format(dayFmt)} ל-${(w.windowEnd ?: w.outbound).format(dayFmt)}" +
+            (if (w.ret != null) ", ${w.minDays}" + (if (w.maxDays != w.minDays) " עד ${w.maxDays}" else "") + " ימים" else " (כיוון אחד)")
+    } else {
+        w.outbound.format(dayFmt) + (w.ret?.let { " עד " + it.format(dayFmt) } ?: " (כיוון אחד)")
+    }
+
+private fun comboDates(c: Combo) = c.out.format(dayFmt) + (c.ret?.let { " עד " + it.format(dayFmt) } ?: "")
 
 private fun peopleLine(w: Watch) = buildString {
     append(if (w.adults == 1) "מבוגר אחד" else "${w.adults} מבוגרים")
@@ -75,7 +82,7 @@ private fun levelText(level: String?) = when (level) {
 private fun googleUrl(w: Watch): String = w.last?.url ?: run {
     val q = "Flights from ${w.from} to ${w.to} on ${w.outbound}" + (w.ret?.let { " through $it" } ?: " one way") +
         (if (w.elalOnly) " on El Al" else "") + (if (w.nonstop) " nonstop" else "")
-    "https://www.google.com/travel/flights?hl=iw&curr=ILS&q=" + Uri.encode(q)
+    "https://www.google.com/travel/flights?hl=iw&curr=" + (if (Money.symbol == "₪") "ILS" else "USD") + "&q=" + Uri.encode(q)
 }
 
 // ======================================================================= App
@@ -181,13 +188,14 @@ fun App(store: WatchStore) {
             )
         }
         editing?.let { w ->
-            EditDialog(w, isNew = watches.none { it.id == w.id }, onClose = { editing = null }) { saved ->
+            EditDialog(w, isNew = watches.none { it.id == w.id }, checksPerDay = store.checksPerDay, onClose = { editing = null }) { saved ->
                 // Changed parameters make the old prices meaningless
                 val old = watches.firstOrNull { it.id == saved.id }
                 val sameSearch = old != null && old.from == saved.from && old.to == saved.to && old.outbound == saved.outbound &&
                     old.ret == saved.ret && old.adults == saved.adults && old.children == saved.children && old.cabin == saved.cabin &&
-                    old.nonstop == saved.nonstop && old.elalOnly == saved.elalOnly
-                val final = if (old == null || sameSearch) saved else saved.copy(history = emptyList(), last = null, notifiedPrice = null)
+                    old.nonstop == saved.nonstop && old.elalOnly == saved.elalOnly && old.flex == saved.flex &&
+                    old.windowEnd == saved.windowEnd && old.minDays == saved.minDays && old.maxDays == saved.maxDays
+                val final = if (old == null || sameSearch) saved else saved.copy(history = emptyList(), last = null, notifiedPrice = null, combos = emptyList(), cursor = 0)
                 store.put(final)
                 watches = store.all()
                 editing = null
@@ -223,6 +231,7 @@ private fun WatchCard(w: Watch, busy: Boolean, onOpen: () -> Unit, onCheck: () -
             }
             Text(datesLine(w), fontSize = 14.sp)
             Text(peopleLine(w) + " · " + filtersLine(w), fontSize = 13.sp, color = Color.DarkGray)
+            if (w.flex) w.bestCombo()?.let { Text("הכי זול: " + comboDates(it), fontSize = 14.sp, fontWeight = FontWeight.Medium) }
             Row(verticalAlignment = Alignment.Bottom, modifier = Modifier.padding(top = 4.dp)) {
                 Column(Modifier.weight(1f)) {
                     when {
@@ -284,7 +293,8 @@ private fun DetailsDialog(w: Watch, busy: Boolean, onClose: () -> Unit, onCheck:
                         fontSize = 14.sp,
                     )
                 }
-                Text("הטיסות הזולות", fontWeight = FontWeight.Bold, fontSize = 17.sp)
+                if (w.flex) FlexTable(w)
+                Text(if (w.flex) "הטיסות בתאריכים הזולים" else "הטיסות הזולות", fontWeight = FontWeight.Bold, fontSize = 17.sp)
                 Text("המחירים לנוסע" + (if (w.ret != null) ", הלוך-חזור" else "") + (if (w.bagExtra > 0) ", כולל תוספת המזוודה" else "") +
                     (if (w.ret != null) ". מוצגות טיסות ההלוך. את החזור בוחרים ב-Google Flights." else "."), fontSize = 12.sp, color = Color.Gray)
                 if (last.offers.isEmpty()) Text("לא נמצאו טיסות שמתאימות לפילטרים.", color = Color.Gray)
@@ -314,6 +324,37 @@ private fun DetailsDialog(w: Watch, busy: Boolean, onClose: () -> Unit, onCheck:
             }
         }
     }
+}
+
+/** Every date pair of a flexible search with its price, cheapest first; tap one to open it in Google Flights. */
+@Composable
+private fun FlexTable(w: Watch) {
+    val ctx = LocalContext.current
+    val known = w.combos.associateBy { it.key }
+    val rows = w.allDates().map { (o, r) -> known["$o|${r ?: ""}"] ?: Combo(o, r, null, 0L, null, emptyList()) }
+        .sortedWith(compareBy<Combo>({ it.price == null }, { it.price ?: 0 }, { it.out }))
+    Text("כל התאריכים", fontWeight = FontWeight.Bold, fontSize = 17.sp)
+    Text("לחיצה על שורה פותחת אותה ב-Google Flights.", fontSize = 12.sp, color = Color.Gray)
+    rows.forEach { c ->
+        val p: Int? = c.price
+        Row(
+            Modifier.fillMaxWidth().clickable {
+                openUrl(ctx, c.url ?: googleUrl(w.copy(flex = false, outbound = c.out, ret = c.ret, last = null)))
+            }.padding(vertical = 4.dp),
+        ) {
+            Text(comboDates(c), Modifier.weight(1f), fontSize = 14.sp)
+            Text(
+                when {
+                    c.at == 0L -> "עוד לא נבדק"
+                    p == null -> "אין טיסות"
+                    else -> money(w.perPax(p))
+                } + if (c.at > 0) "  (" + Instant.ofEpochMilli(c.at).atZone(ZoneId.systemDefault()).format(DateTimeFormatter.ofPattern("dd/MM")) + ")" else "",
+                fontSize = 14.sp,
+                color = if (p != null && w.target > 0 && w.perPax(p) <= w.target) Green else Color.Black,
+            )
+        }
+    }
+    HorizontalDivider()
 }
 
 @Composable
@@ -346,7 +387,7 @@ private fun OfferRow(o: Offer, w: Watch) {
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-private fun EditDialog(start: Watch, isNew: Boolean, onClose: () -> Unit, onSave: (Watch) -> Unit) {
+private fun EditDialog(start: Watch, isNew: Boolean, checksPerDay: Int, onClose: () -> Unit, onSave: (Watch) -> Unit) {
     var w by remember { mutableStateOf(start) }
     var targetText by remember { mutableStateOf(if (start.target > 0) start.target.toString() else "") }
     var bagText by remember { mutableStateOf(if (start.bagExtra > 0) start.bagExtra.toString() else "") }
@@ -356,7 +397,9 @@ private fun EditDialog(start: Watch, isNew: Boolean, onClose: () -> Unit, onSave
         w.to.length != 3 -> "בחר יעד."
         w.from == w.to -> "המוצא והיעד זהים."
         w.outbound.isBefore(LocalDate.now()) -> "תאריך היציאה כבר עבר."
-        w.ret != null && w.ret!!.isBefore(w.outbound) -> "תאריך החזרה לפני תאריך היציאה."
+        !w.flex && w.ret != null && w.ret!!.isBefore(w.outbound) -> "תאריך החזרה לפני תאריך היציאה."
+        w.flex && (w.windowEnd ?: w.outbound).isBefore(w.outbound) -> "סוף טווח היציאה לפני תחילתו."
+        w.flex && w.minDays > w.maxDays -> "המשך המינימלי ארוך מהמקסימלי."
         else -> null
     }
 
@@ -373,9 +416,33 @@ private fun EditDialog(start: Watch, isNew: Boolean, onClose: () -> Unit, onSave
                 Text("הלוך-חזור", Modifier.weight(1f))
                 Switch(checked = w.ret != null, onCheckedChange = { on -> w = w.copy(ret = if (on) w.outbound.plusDays(7) else null) })
             }
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                OutlinedButton(onClick = { pickDate = true }, Modifier.weight(1f)) { Text("יציאה: " + w.outbound.format(dayFmt)) }
-                if (w.ret != null) OutlinedButton(onClick = { pickDate = false }, Modifier.weight(1f)) { Text("חזרה: " + w.ret!!.format(dayFmt)) }
+            SwitchRow("תאריכים גמישים", w.flex) { on ->
+                w = w.copy(flex = on, windowEnd = if (on) (w.windowEnd ?: w.outbound.plusDays(7)) else w.windowEnd)
+            }
+            if (!w.flex) {
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    OutlinedButton(onClick = { pickDate = true }, Modifier.weight(1f)) { Text("יציאה: " + w.outbound.format(dayFmt)) }
+                    if (w.ret != null) OutlinedButton(onClick = { pickDate = false }, Modifier.weight(1f)) { Text("חזרה: " + w.ret!!.format(dayFmt)) }
+                }
+            } else {
+                Text("יציאה בין", fontSize = 14.sp)
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    OutlinedButton(onClick = { pickDate = true }, Modifier.weight(1f)) { Text(w.outbound.format(dayFmt)) }
+                    OutlinedButton(onClick = { pickDate = false }, Modifier.weight(1f)) { Text((w.windowEnd ?: w.outbound).format(dayFmt)) }
+                }
+                if (w.ret != null) {
+                    Stepper("משך מינימלי (ימים)", w.minDays, 1, 60) { w = w.copy(minDays = it, maxDays = maxOf(it, w.maxDays)) }
+                    Stepper("משך מקסימלי (ימים)", w.maxDays, 1, 60) { w = w.copy(maxDays = it, minDays = minOf(it, w.minDays)) }
+                }
+                Stepper("חיפושים בכל בדיקה", w.perRun, 1, 10) { w = w.copy(perRun = it) }
+                val n = w.copy(outbound = maxOf(w.outbound, LocalDate.now())).allDates().size
+                val rounds = if (n == 0) 0 else (n + w.perRun - 1) / w.perRun
+                Text(
+                    "$n צירופי תאריכים" + (if (n >= Watch.MAX_COMBOS) " (המקסימום)" else "") +
+                        ". כל בדיקה בודקת ${minOf(w.perRun, n)} מהם בתורם, כך שכל הצירופים נבדקים פעם ב-$rounds בדיקות. " +
+                        "צריכה: כ-${w.perRun * 30 * checksPerDay} חיפושים בחודש לחיפוש הזה.",
+                    fontSize = 13.sp, color = Color.Gray,
+                )
             }
 
             Label("נוסעים ומחלקה")
@@ -431,7 +498,7 @@ private fun EditDialog(start: Watch, isNew: Boolean, onClose: () -> Unit, onSave
         }
     }
     pickDate?.let { outbound ->
-        val initial = if (outbound) w.outbound else (w.ret ?: w.outbound)
+        val initial = if (outbound) w.outbound else if (w.flex) (w.windowEnd ?: w.outbound) else (w.ret ?: w.outbound)
         val state = rememberDatePickerState(initialSelectedDateMillis = initial.atStartOfDay(ZoneOffset.UTC).toInstant().toEpochMilli())
         DatePickerDialog(
             onDismissRequest = { pickDate = null },
@@ -439,10 +506,18 @@ private fun EditDialog(start: Watch, isNew: Boolean, onClose: () -> Unit, onSave
                 TextButton(onClick = {
                     state.selectedDateMillis?.let { ms ->
                         val d = Instant.ofEpochMilli(ms).atZone(ZoneOffset.UTC).toLocalDate()
-                        w = if (outbound) {
-                            val keep = w.ret?.let { r -> java.time.temporal.ChronoUnit.DAYS.between(w.outbound, r) }
-                            w.copy(outbound = d, ret = keep?.let { d.plusDays(it.coerceAtLeast(0)) })
-                        } else w.copy(ret = d)
+                        w = when {
+                            outbound && w.flex -> {
+                                val span = java.time.temporal.ChronoUnit.DAYS.between(w.outbound, w.windowEnd ?: w.outbound).coerceAtLeast(0)
+                                w.copy(outbound = d, windowEnd = d.plusDays(span), ret = w.ret?.let { d.plusDays(w.minDays.toLong()) })
+                            }
+                            outbound -> {
+                                val keep = w.ret?.let { r -> java.time.temporal.ChronoUnit.DAYS.between(w.outbound, r) }
+                                w.copy(outbound = d, ret = keep?.let { d.plusDays(it.coerceAtLeast(0)) })
+                            }
+                            w.flex -> w.copy(windowEnd = d)
+                            else -> w.copy(ret = d)
+                        }
                     }
                     pickDate = null
                 }) { Text("אישור") }

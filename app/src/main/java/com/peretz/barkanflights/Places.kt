@@ -22,4 +22,13 @@ val airports: List<Pair<String, String>> = listOf(
     "MLE" to "מלדיביים", "SEZ" to "סיישל", "JNB" to "יוהנסבורג", "CPT" to "קייפטאון",
 )
 
+/** The dates for a notification: the cheapest pair of a flexible search, or the fixed dates. */
+fun datesShort(w: Watch): String {
+    val f = java.time.format.DateTimeFormatter.ofPattern("dd/MM")
+    val c = if (w.flex) w.bestCombo() else null
+    val out = c?.out ?: w.outbound
+    val ret = if (c != null) c.ret else w.ret
+    return out.format(f) + (ret?.let { "–" + it.format(f) } ?: "")
+}
+
 fun placeName(code: String): String = airports.firstOrNull { it.first == code }?.second ?: code
