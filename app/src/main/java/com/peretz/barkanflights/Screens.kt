@@ -494,7 +494,7 @@ private fun SettingsDialog(store: WatchStore, onClose: () -> Unit) {
         text = {
             Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 Text("מפתח SerpApi", fontWeight = FontWeight.Bold)
-                Text("ההרשמה חינמית ונותנת 100 חיפושים בחודש. המפתח נשמר רק בטלפון הזה.", fontSize = 13.sp, color = Color.Gray)
+                Text("ההרשמה חינמית, עם מכסת חיפושים חודשית. המפתח נשמר רק בטלפון הזה.", fontSize = 13.sp, color = Color.Gray)
                 OutlinedTextField(
                     value = key, onValueChange = { key = it.trim() }, singleLine = true, modifier = Modifier.fillMaxWidth(),
                     label = { Text("API key") },
