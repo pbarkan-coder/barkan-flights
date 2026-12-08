@@ -97,6 +97,21 @@ class WatchStore(ctx: Context) {
         saveAll(all().map { it.copy(history = emptyList(), last = null, notifiedPrice = null) })
     }
 
+    /** 1 or 2 checks a day. */
+    var checksPerDay: Int
+        get() = prefs.getInt("per_day", 1).coerceIn(1, 2)
+        set(v) = prefs.edit().putInt("per_day", v.coerceIn(1, 2)).apply()
+
+    /** A notification after every check, with each search's price. */
+    var dailySummary: Boolean
+        get() = prefs.getBoolean("summary", true)
+        set(v) = prefs.edit().putBoolean("summary", v).apply()
+
+    /** A notification whenever the price drops, even above the target. */
+    var dropAlerts: Boolean
+        get() = prefs.getBoolean("drops", true)
+        set(v) = prefs.edit().putBoolean("drops", v).apply()
+
     var notify: Boolean
         get() = prefs.getBoolean("notify", true)
         set(v) = prefs.edit().putBoolean("notify", v).apply()

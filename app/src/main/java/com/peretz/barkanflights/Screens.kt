@@ -146,8 +146,9 @@ fun App(store: WatchStore) {
                     val active = watches.count { it.active && !it.expired }
                     val text = buildString {
                         left?.let { (l, total) -> append("נשארו $l מתוך $total חיפושים החודש. ") }
-                        append(if (active == 1) "חיפוש פעיל אחד, נבדק פעם ביום." else "$active חיפושים פעילים, כל אחד נבדק פעם ביום")
-                        if (active > 1) append(" (כ-${active * 30} בחודש).")
+                        val per = if (store.checksPerDay == 2) "פעמיים ביום" else "פעם ביום"
+                        append(if (active == 1) "חיפוש פעיל אחד, נבדק $per" else "$active חיפושים פעילים, כל אחד נבדק $per")
+                        append(" (כ-${active * 30 * store.checksPerDay} חיפושים בחודש).")
                     }
                     Text(text, Modifier.padding(horizontal = 14.dp, vertical = 8.dp), fontSize = 13.sp, color = Color.Gray)
                 }
@@ -508,6 +509,9 @@ private fun SettingsDialog(store: WatchStore, onClose: () -> Unit) {
     var status by remember { mutableStateOf<String?>(null) }
     var notify by remember { mutableStateOf(store.notify) }
     var currency by remember { mutableStateOf(store.currency) }
+    var perDay by remember { mutableIntStateOf(store.checksPerDay) }
+    var drops by remember { mutableStateOf(store.dropAlerts) }
+    var summary by remember { mutableStateOf(store.dailySummary) }
     var busy by remember { mutableStateOf(false) }
 
     AlertDialog(
@@ -553,11 +557,32 @@ private fun SettingsDialog(store: WatchStore, onClose: () -> Unit) {
                 }
                 Text("החלפת מטבע מוחקת את המחירים שנשמרו. מחירי היעד לא מומרים, עדכן אותם בעצמך.", fontSize = 12.sp, color = Color.Gray)
                 HorizontalDivider()
+                Text("בדיקה אוטומטית", fontWeight = FontWeight.Bold)
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    listOf(1 to "פעם ביום", 2 to "פעמיים ביום").forEach { (n, name) ->
+                        FilterChip(selected = perDay == n, onClick = {
+                            perDay = n
+                            store.checksPerDay = n
+                            PriceWorker.schedule(ctx.applicationContext)
+                        }, label = { Text(name) })
+                    }
+                }
+                Text(if (perDay == 2) "כל חיפוש פעיל צורך כ-60 חיפושים בחודש." else "כל חיפוש פעיל צורך כ-30 חיפושים בחודש.",
+                    fontSize = 12.sp, color = Color.Gray)
+                Text("התראות", fontWeight = FontWeight.Bold)
                 Row(verticalAlignment = Alignment.CenterVertically) {
-                    Text("התראה על מחיר יעד", Modifier.weight(1f))
+                    Text("כשהמחיר מגיע ליעד", Modifier.weight(1f))
                     Switch(checked = notify, onCheckedChange = { notify = it; store.notify = it })
                 }
-                Text("כל בדיקה, יומית או \"בדוק עכשיו\", היא חיפוש אחד מהמכסה. הבדיקה היומית מדלגת על חיפוש שכבר נבדק באותו יום.",
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text("על כל ירידה במחיר", Modifier.weight(1f))
+                    Switch(checked = drops, onCheckedChange = { drops = it; store.dropAlerts = it })
+                }
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text("סיכום בסוף כל בדיקה", Modifier.weight(1f))
+                    Switch(checked = summary, onCheckedChange = { summary = it; store.dailySummary = it })
+                }
+                Text("כל בדיקה, אוטומטית או \"בדוק עכשיו\", היא חיפוש אחד מהמכסה. הבדיקה האוטומטית מדלגת על חיפוש שנבדק בשעות האחרונות.",
                     fontSize = 13.sp, color = Color.Gray)
                 Text("גרסה ${BuildConfig.VERSION_NAME}", fontSize = 13.sp, color = Color.Gray)
             }

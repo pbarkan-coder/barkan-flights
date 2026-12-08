@@ -23,8 +23,9 @@ import java.util.Locale
 import java.util.concurrent.TimeUnit
 
 /**
- * Once a day: checks every active search (one SerpApi search each) and shows a
- * notification when the lowest price is at or below the target.
+ * Once or twice a day: checks every active search (one SerpApi search each) and notifies:
+ * when the price per passenger reaches the target, when it drops (optional), and a
+ * summary of the run (optional).
  */
 class PriceWorker(ctx: Context, params: WorkerParameters) : CoroutineWorker(ctx, params) {
 
@@ -33,40 +34,111 @@ class PriceWorker(ctx: Context, params: WorkerParameters) : CoroutineWorker(ctx,
         val store = WatchStore(ctx)
         if (store.apiKey.isBlank()) return Result.success()
         Money.symbol = Money.of(store.currency)
-        val today = java.time.LocalDate.now().toString()
+        // Skip a search checked recently (for example with "בדוק עכשיו"): don't spend another search
+        val minGap = (24L / store.checksPerDay - 2) * 3_600_000L
+        val summary = mutableListOf<String>()
         for (w in store.all()) {
             if (!w.active || w.expired || w.to.isBlank()) continue
-            // Already checked today (for example with "בדוק עכשיו"): don't spend another search
-            if (w.history.any { it.day == today } && w.last?.error == null) continue
+            val lastAt = w.last?.at ?: 0L
+            if (w.last?.error == null && System.currentTimeMillis() - lastAt < minGap) continue
+            val before = w.last?.lowest?.let { w.perPax(it) }
             val updated = runCheck(store, w)
-            val price = updated.last?.lowest?.let { updated.perPax(it) } ?: continue
-            if (updated.last?.error != null || updated.target <= 0 || price > updated.target) continue
-            if (updated.notifiedPrice != null && price >= updated.notifiedPrice) continue
-            if (store.notify) notifyPrice(ctx, updated, price)
-            store.put(updated.copy(notifiedPrice = price))
+            val last = updated.last
+            if (last?.error != null) {
+                summary += "${route(updated)}: ${last?.error}"
+                continue
+            }
+            val price = last?.lowest?.let { updated.perPax(it) }
+            if (price == null) {
+                summary += "${route(updated)}: לא נמצאו טיסות"
+                continue
+            }
+            summary += "${route(updated)}: ${money(price)}" + when {
+                before == null -> ""
+                price < before -> " (ירד מ-${money(before)})"
+                price > before -> " (עלה מ-${money(before)})"
+                else -> " (ללא שינוי)"
+            }
+            val atTarget = updated.target > 0 && price <= updated.target &&
+                (updated.notifiedPrice == null || price < updated.notifiedPrice)
+            when {
+                atTarget -> {
+                    if (store.notify) notifyPrice(ctx, updated, price)
+                    store.put(updated.copy(notifiedPrice = price))
+                }
+                store.dropAlerts && before != null && price < before ->
+                    notifyDrop(ctx, updated, price, before)
+            }
         }
+        if (store.dailySummary && summary.isNotEmpty()) notifySummary(ctx, summary)
         return Result.success()
     }
 
     companion object {
         private const val CHANNEL = "prices"
+        private const val SUMMARY_CHANNEL = "summary"
         private const val WORK = "daily-prices"
 
         fun money(n: Int): String = Money.fmt(n)
+        fun route(w: Watch) = "${placeName(w.from)} ← ${placeName(w.to)}"
 
+        /** Every 24 or 12 hours; an existing schedule is updated when the choice changes. */
         fun schedule(ctx: Context) {
-            val req = PeriodicWorkRequestBuilder<PriceWorker>(24, TimeUnit.HOURS)
+            val hours = 24L / WatchStore(ctx).checksPerDay
+            val req = PeriodicWorkRequestBuilder<PriceWorker>(hours, TimeUnit.HOURS)
                 .setConstraints(Constraints.Builder().setRequiredNetworkType(NetworkType.CONNECTED).build())
                 .build()
-            WorkManager.getInstance(ctx).enqueueUniquePeriodicWork(WORK, ExistingPeriodicWorkPolicy.KEEP, req)
+            WorkManager.getInstance(ctx).enqueueUniquePeriodicWork(WORK, ExistingPeriodicWorkPolicy.UPDATE, req)
+        }
+
+        private fun allowed(ctx: Context) = Build.VERSION.SDK_INT < 33 ||
+            ContextCompat.checkSelfPermission(ctx, Manifest.permission.POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED
+
+        private fun openApp(ctx: Context, code: Int) = PendingIntent.getActivity(
+            ctx, code, Intent(ctx, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
+            PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
+        )
+
+        private fun post(ctx: Context, id: Int, n: android.app.Notification) {
+            try {
+                NotificationManagerCompat.from(ctx).notify(id, n)
+            } catch (_: SecurityException) {
+            }
+        }
+
+        fun notifyDrop(ctx: Context, w: Watch, price: Int, before: Int) {
+            if (!allowed(ctx)) return
+            val nm = ctx.getSystemService(NotificationManager::class.java)
+            nm.createNotificationChannel(NotificationChannel(CHANNEL, "מחיר יעד וירידת מחיר", NotificationManager.IMPORTANCE_HIGH))
+            post(ctx, w.id.hashCode(), NotificationCompat.Builder(ctx, CHANNEL)
+                .setSmallIcon(android.R.drawable.ic_menu_send)
+                .setContentTitle("המחיר ירד: ${money(price)} לנוסע (היה ${money(before)})")
+                .setContentText("${route(w)}, ${w.outbound.format(dayFmt)}" + if (w.target > 0) " · יעד ${money(w.target)}" else "")
+                .setContentIntent(openApp(ctx, w.id.hashCode()))
+                .setAutoCancel(true)
+                .build())
+        }
+
+        fun notifySummary(ctx: Context, lines: List<String>) {
+            if (!allowed(ctx)) return
+            val nm = ctx.getSystemService(NotificationManager::class.java)
+            nm.createNotificationChannel(NotificationChannel(SUMMARY_CHANNEL, "סיכום בדיקה", NotificationManager.IMPORTANCE_DEFAULT))
+            val style = NotificationCompat.InboxStyle()
+            lines.take(8).forEach { style.addLine(it) }
+            post(ctx, 1, NotificationCompat.Builder(ctx, SUMMARY_CHANNEL)
+                .setSmallIcon(android.R.drawable.ic_menu_send)
+                .setContentTitle("בדיקת מחירים הסתיימה")
+                .setContentText(lines.first() + if (lines.size > 1) " ועוד ${lines.size - 1}" else "")
+                .setStyle(style)
+                .setContentIntent(openApp(ctx, 1))
+                .setAutoCancel(true)
+                .build())
         }
 
         fun notifyPrice(ctx: Context, w: Watch, price: Int) {
-            if (Build.VERSION.SDK_INT >= 33 &&
-                ContextCompat.checkSelfPermission(ctx, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
-            ) return
+            if (!allowed(ctx)) return
             val nm = ctx.getSystemService(NotificationManager::class.java)
-            nm.createNotificationChannel(NotificationChannel(CHANNEL, "מחיר יעד", NotificationManager.IMPORTANCE_HIGH))
+            nm.createNotificationChannel(NotificationChannel(CHANNEL, "מחיר יעד וירידת מחיר", NotificationManager.IMPORTANCE_HIGH))
             val open = PendingIntent.getActivity(
                 ctx, w.id.hashCode(), Intent(ctx, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
                 PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
@@ -74,7 +146,7 @@ class PriceWorker(ctx: Context, params: WorkerParameters) : CoroutineWorker(ctx,
             val n = NotificationCompat.Builder(ctx, CHANNEL)
                 .setSmallIcon(android.R.drawable.ic_menu_send)
                 .setContentTitle("נמצאה טיסה במחיר היעד: ${money(price)} לנוסע")
-                .setContentText("${placeName(w.from)} ← ${placeName(w.to)}, ${w.outbound.format(dayFmt)} (יעד ${money(w.target)})")
+                .setContentText("${route(w)}, ${w.outbound.format(dayFmt)} (יעד ${money(w.target)})")
                 .setContentIntent(open)
                 .setAutoCancel(true)
                 .build()
