@@ -322,17 +322,26 @@ object SerpApi {
             val a = o.optJSONArray(k) ?: JSONArray()
             (0 until a.length()).mapNotNull { i -> a.optJSONObject(i)?.let(::offer) }
         }.distinctBy { it.flightNumbers + it.depart + it.price }.sortedBy { it.price }
+            // Double-check the El Al filter on our side: every flight number must be LY
+            .filter { !w.elalOnly || isElAl(it) }
         val insights = o.optJSONObject("price_insights")
         val range = insights?.optJSONArray("typical_price_range")
         CheckResult(
             System.currentTimeMillis(),
-            offers.firstOrNull()?.price ?: insights?.optInt("lowest_price")?.takeIf { it > 0 },
+            // Only a price of a flight we can show (Google's own "lowest price" ignores our El Al check)
+            offers.firstOrNull()?.price,
             offers.take(15),
             o.optJSONObject("search_metadata")?.optString("google_flights_url")?.takeIf { it.startsWith("https://") },
             insights?.optString("price_level")?.takeIf { it.isNotBlank() },
             range?.optInt(0)?.takeIf { it > 0 }, range?.optInt(1)?.takeIf { it > 0 },
             null,
         )
+    }
+
+    private fun isElAl(o: Offer): Boolean {
+        val numbers = o.flightNumbers.split(",").map { it.trim() }.filter { it.isNotEmpty() }
+        return if (numbers.isNotEmpty()) numbers.all { it.uppercase().startsWith("LY") }
+        else o.airlines.split(",").all { it.trim().replace(" ", "").equals("ElAl", ignoreCase = true) }
     }
 
     private fun offer(o: JSONObject): Offer? {
