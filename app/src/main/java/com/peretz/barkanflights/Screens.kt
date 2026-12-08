@@ -115,10 +115,10 @@ fun App(store: WatchStore) {
         if (store.apiKey.isNotBlank()) left = runCatching { SerpApi.searchesLeft(store.apiKey) }.getOrNull()
     }
 
-    fun check(w: Watch) {
+    fun check(w: Watch, allDates: Boolean = false) {
         checking = checking + w.id
         scope.launch {
-            val updated = runCheck(store, w)
+            val updated = runCheck(store, w, allDates)
             val price = updated.last?.lowest?.let { updated.perPax(it) }
             if (updated.last?.error == null && price != null && updated.target > 0 && price <= updated.target &&
                 (updated.notifiedPrice == null || price < updated.notifiedPrice)
@@ -183,6 +183,7 @@ fun App(store: WatchStore) {
                 w, busy = w.id in checking,
                 onClose = { showing = null },
                 onCheck = { check(w) },
+                onCheckAll = { check(w, allDates = true) },
                 onEdit = { showing = null; editing = w },
                 onDelete = { store.remove(w.id); watches = store.all(); showing = null },
             )
@@ -259,9 +260,10 @@ private fun WatchCard(w: Watch, busy: Boolean, onOpen: () -> Unit, onCheck: () -
 // ======================================================================= Details
 
 @Composable
-private fun DetailsDialog(w: Watch, busy: Boolean, onClose: () -> Unit, onCheck: () -> Unit, onEdit: () -> Unit, onDelete: () -> Unit) {
+private fun DetailsDialog(w: Watch, busy: Boolean, onClose: () -> Unit, onCheck: () -> Unit, onCheckAll: () -> Unit, onEdit: () -> Unit, onDelete: () -> Unit) {
     val ctx = LocalContext.current
     var confirmDelete by remember { mutableStateOf(false) }
+    var confirmAll by remember { mutableStateOf(false) }
     FullDialog(route(w), onClose) {
         val last = w.last
         Column(Modifier.verticalScroll(rememberScrollState()).padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -272,6 +274,12 @@ private fun DetailsDialog(w: Watch, busy: Boolean, onClose: () -> Unit, onCheck:
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 Button(enabled = !busy && !w.expired, onClick = onCheck) { Text(if (busy) "בודק..." else "בדוק עכשיו") }
                 OutlinedButton(onClick = { openUrl(ctx, googleUrl(w)) }) { Text("פתח ב-Google Flights") }
+            }
+            if (w.flex) {
+                val n = w.allDates().size
+                OutlinedButton(enabled = !busy && !w.expired && n > 0, onClick = {
+                    if (confirmAll) { confirmAll = false; onCheckAll() } else confirmAll = true
+                }) { Text(if (confirmAll) "לחץ שוב: $n חיפושים מהמכסה" else "בדוק את כל $n התאריכים עכשיו") }
             }
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 OutlinedButton(onClick = onEdit) { Text("עריכה") }

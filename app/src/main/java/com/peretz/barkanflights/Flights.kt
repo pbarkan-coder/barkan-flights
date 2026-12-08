@@ -368,8 +368,8 @@ object SerpApi {
 }
 
 /** Runs one check and stores the result and the day's price in the watch's history. */
-suspend fun runCheck(store: WatchStore, w: Watch): Watch {
-    if (w.flex) return runFlexCheck(store, w)
+suspend fun runCheck(store: WatchStore, w: Watch, allDates: Boolean = false): Watch {
+    if (w.flex) return runFlexCheck(store, w, allDates)
     val result = try {
         SerpApi.check(store.apiKey, w, store.currency)
     } catch (e: Exception) {
@@ -391,7 +391,7 @@ suspend fun runCheck(store: WatchStore, w: Watch): Watch {
  * A flexible search: checks the next [Watch.perRun] date pairs in turn (each one search),
  * so that over a few checks every pair is refreshed without using up the monthly quota.
  */
-private suspend fun runFlexCheck(store: WatchStore, w: Watch): Watch {
+private suspend fun runFlexCheck(store: WatchStore, w: Watch, allDates: Boolean = false): Watch {
     val dates = w.allDates()
     val now = System.currentTimeMillis()
     if (dates.isEmpty()) {
@@ -400,7 +400,7 @@ private suspend fun runFlexCheck(store: WatchStore, w: Watch): Watch {
         return u
     }
     val start = w.cursor % dates.size
-    val batch = (0 until minOf(w.perRun, dates.size)).map { dates[(start + it) % dates.size] }
+    val batch = (0 until if (allDates) dates.size else minOf(w.perRun, dates.size)).map { dates[(start + it) % dates.size] }
     var error: String? = null
     val fresh = batch.mapNotNull { (o, r) ->
         try {
