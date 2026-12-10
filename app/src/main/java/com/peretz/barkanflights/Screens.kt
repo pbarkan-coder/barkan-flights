@@ -238,7 +238,7 @@ private fun WatchCard(w: Watch, busy: Boolean, onOpen: () -> Unit, onCheck: () -
                     when {
                         price != null -> Row(verticalAlignment = Alignment.Bottom) {
                             Text(money(price), fontSize = 24.sp, fontWeight = FontWeight.Bold, color = if (hit) Green else Color.Black)
-                            Text(" לנוסע" + if (w.bagExtra > 0) ", כולל Classic" else "", fontSize = 13.sp, color = Color.Gray)
+                            Text(" לנוסע" + if (w.classicExtra > 0) ", כולל Classic" else "", fontSize = 13.sp, color = Color.Gray)
                         }
                     }
                     last?.offers?.firstOrNull()?.let { o ->
@@ -276,7 +276,7 @@ private fun DetailsDialog(w: Watch, busy: Boolean, onClose: () -> Unit, onCheck:
             Text(datesLine(w), fontSize = 16.sp)
             Text(peopleLine(w) + " · " + filtersLine(w), fontSize = 14.sp, color = Color.DarkGray)
             Text((if (w.target > 0) "מחיר יעד: ${money(w.target)} לנוסע" else "בלי מחיר יעד") +
-                (if (w.bagExtra > 0) ". המחירים כוללים תוספת מעבר ל-Classic של ${money(w.bagExtra)} לנוסע." else ""), fontSize = 14.sp)
+                (if (w.classicExtra > 0) ". המחירים כוללים תוספת מעבר ל-Classic של ${money(w.bagExtra)} לנוסע." else ""), fontSize = 14.sp)
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 Button(enabled = !busy && !w.expired, onClick = onCheck) { Text(if (busy) "בודק..." else "בדוק עכשיו") }
                 OutlinedButton(onClick = { openUrl(ctx, googleUrl(w)) }) { Text("פתח ב-Google Flights") }
@@ -309,7 +309,7 @@ private fun DetailsDialog(w: Watch, busy: Boolean, onClose: () -> Unit, onCheck:
                 }
                 if (w.flex) FlexTable(w)
                 Text(if (w.flex) "הטיסות בתאריכים הזולים" else "הטיסות הזולות", fontWeight = FontWeight.Bold, fontSize = 17.sp)
-                Text("המחירים לנוסע" + (if (w.ret != null) ", הלוך-חזור" else "") + (if (w.bagExtra > 0) ", כולל תוספת ה-Classic" else "") +
+                Text("המחירים לנוסע" + (if (w.ret != null) ", הלוך-חזור" else "") + (if (w.classicExtra > 0) ", כולל תוספת ה-Classic" else "") +
                     (if (w.ret != null) ". המחיר הוא של הלוך וחזור. בכל כרטיס מוצגת טיסת ההלוך, והכפתור \"הצג טיסות חזור\" מציג את טיסות החזור שאפשר לשלב איתה (חיפוש אחד)." else "."), fontSize = 12.sp, color = Color.Gray)
                 if (last.offers.isEmpty()) Text("לא נמצאו טיסות שמתאימות לפילטרים.", color = Color.Gray)
                 val bestDates = if (w.flex) w.bestCombo()?.let { w.copy(flex = false, outbound = it.out, ret = it.ret, last = null) } ?: w else w
@@ -539,7 +539,9 @@ private fun EditDialog(start: Watch, isNew: Boolean, checksPerDay: Int, onClose:
                 keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
                 modifier = Modifier.fillMaxWidth(),
             )
-            Text("תקבל התראה כשהמחיר הזול ביותר לנוסע, כולל תוספת ה-Classic, יהיה במחיר הזה או פחות.", fontSize = 13.sp, color = Color.Gray)
+            Text("תקבל התראה כשהמחיר הזול ביותר לנוסע" + (if (w.cabin == 1) ", כולל תוספת ה-Classic," else "") + " יהיה במחיר הזה או פחות.", fontSize = 13.sp, color = Color.Gray)
+            if (w.cabin != 1) Text("במחלקת ${cabinNames[w.cabin]} אין כרטיס Lite: המזוודה כבר כלולה במחיר, ולכן לא מתווספת תוספת Classic.", fontSize = 13.sp, color = Color.Gray)
+            if (w.cabin == 1) {
             Label("מעבר ל-Classic")
             OutlinedTextField(
                 value = bagText,
@@ -552,6 +554,7 @@ private fun EditDialog(start: Watch, isNew: Boolean, checksPerDay: Int, onClose:
             Text("Google Flights מציג את המחיר הזול ביותר, שבאל על הוא בדרך כלל Lite בלי מזוודה. " +
                 "כתוב כאן כמה עולה המעבר מ-Lite ל-Classic (מזוודה ובחירת מושב), והסכום יתווסף לכל מחיר. השאר ריק אם אין צורך.",
                 fontSize = 13.sp, color = Color.Gray)
+            }
             SwitchRow("בדיקה יומית פעילה", w.active) { w = w.copy(active = it) }
 
             problem?.let { Text(it, color = Color(0xFFC62828)) }

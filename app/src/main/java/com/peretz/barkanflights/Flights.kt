@@ -91,7 +91,9 @@ data class Watch(
     val pax get() = (adults + children).coerceAtLeast(1)
 
     /** Google Flights prices are for all passengers together: the price per passenger, plus the bag add-on. */
-    fun perPax(total: Int) = (total + pax - 1) / pax + bagExtra
+    /** The Lite to Classic extra counts only in economy: premium and higher fares already include bags. */
+    val classicExtra get() = if (cabin == 1) bagExtra else 0
+    fun perPax(total: Int) = (total + pax - 1) / pax + classicExtra
     fun perPaxNoBag(total: Int) = (total + pax - 1) / pax
 }
 
