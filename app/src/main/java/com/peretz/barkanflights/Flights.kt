@@ -21,6 +21,7 @@ data class Offer(
     val arrive: String,
     val stops: Int,
     val minutes: Int,
+    val token: String = "",  // Google's departure_token: asks for the return flights of this outbound flight
 )
 
 data class CheckResult(
@@ -198,10 +199,10 @@ class WatchStore(ctx: Context) {
     // ---- JSON
 
     private fun offerJson(o: Offer) = JSONObject().put("p", o.price).put("a", o.airlines).put("f", o.flightNumbers)
-        .put("d", o.depart).put("r", o.arrive).put("s", o.stops).put("m", o.minutes)
+        .put("d", o.depart).put("r", o.arrive).put("s", o.stops).put("m", o.minutes).put("t", o.token)
 
     private fun offerFrom(o: JSONObject) = Offer(o.optInt("p"), o.optString("a"), o.optString("f"),
-        o.optString("d"), o.optString("r"), o.optInt("s"), o.optInt("m"))
+        o.optString("d"), o.optString("r"), o.optInt("s"), o.optInt("m"), o.optString("t"))
 
     private fun resultJson(r: CheckResult) = JSONObject().put("at", r.at).put("lowest", r.lowest ?: -1)
         .put("offers", JSONArray(r.offers.map(::offerJson))).put("url", r.url ?: "").put("level", r.level ?: "")
@@ -300,19 +301,7 @@ object SerpApi {
     /** One Google Flights search with the watch's parameters (uses one search of the monthly quota). */
     suspend fun check(key: String, w: Watch, currency: String): CheckResult = withContext(Dispatchers.IO) {
         if (key.isBlank()) throw FlightException("חסר מפתח SerpApi. הוסף אותו בהגדרות.")
-        val url = buildString {
-            append("https://serpapi.com/search.json?engine=google_flights&hl=en&gl=il&currency=").append(currency)
-            append("&departure_id=").append(enc(w.from))
-            append("&arrival_id=").append(enc(w.to))
-            append("&outbound_date=").append(w.outbound)
-            if (w.ret != null) append("&type=1&return_date=").append(w.ret) else append("&type=2")
-            append("&adults=").append(w.adults)
-            if (w.children > 0) append("&children=").append(w.children)
-            append("&travel_class=").append(w.cabin)
-            if (w.nonstop) append("&stops=1")
-            if (w.elalOnly) append("&include_airlines=LY")
-            append("&api_key=").append(enc(key))
-        }
+        val url = searchUrl(key, w, currency, null)
         val (code, body) = get(url)
         if (code != HttpURLConnection.HTTP_OK) throw FlightException(errorOf(code, body))
         val o = JSONObject(body)
@@ -324,12 +313,7 @@ object SerpApi {
             }
             throw FlightException(errorOf(code, body))
         }
-        val offers = (listOf("best_flights", "other_flights")).flatMap { k ->
-            val a = o.optJSONArray(k) ?: JSONArray()
-            (0 until a.length()).mapNotNull { i -> a.optJSONObject(i)?.let(::offer) }
-        }.distinctBy { it.flightNumbers + it.depart + it.price }.sortedBy { it.price }
-            // Double-check the El Al filter on our side: every flight number must be LY
-            .filter { !w.elalOnly || isElAl(it) }
+        val offers = offersOf(o, w)
         val insights = o.optJSONObject("price_insights")
         val range = insights?.optJSONArray("typical_price_range")
         CheckResult(
@@ -343,6 +327,46 @@ object SerpApi {
             null,
         )
     }
+
+    /**
+     * The return flights that go with one outbound flight of a round trip (one search).
+     * Each price is the whole round trip with that return flight.
+     */
+    suspend fun returns(key: String, w: Watch, currency: String, token: String): List<Offer> = withContext(Dispatchers.IO) {
+        if (key.isBlank()) throw FlightException("חסר מפתח SerpApi. הוסף אותו בהגדרות.")
+        val (code, body) = get(searchUrl(key, w, currency, token))
+        if (code != HttpURLConnection.HTTP_OK) throw FlightException(errorOf(code, body))
+        val o = JSONObject(body)
+        o.optString("error").takeIf { it.isNotBlank() }?.let { err ->
+            if (err.contains("hasn't returned any results", true) || err.contains("no results", true)) return@withContext emptyList()
+            throw FlightException(errorOf(code, body))
+        }
+        offersOf(o, w)
+    }
+
+    private fun offersOf(o: JSONObject, w: Watch): List<Offer> =
+        listOf("best_flights", "other_flights").flatMap { k ->
+            val a = o.optJSONArray(k) ?: JSONArray()
+            (0 until a.length()).mapNotNull { i -> a.optJSONObject(i)?.let(::offer) }
+        }.distinctBy { it.flightNumbers + it.depart + it.price }.sortedBy { it.price }
+            // Double-check the El Al filter on our side: every flight number must be LY
+            .filter { !w.elalOnly || isElAl(it) }
+
+    private fun searchUrl(key: String, w: Watch, currency: String, token: String?): String =
+        buildString {
+            append("https://serpapi.com/search.json?engine=google_flights&hl=en&gl=il&currency=").append(currency)
+            append("&departure_id=").append(enc(w.from))
+            append("&arrival_id=").append(enc(w.to))
+            append("&outbound_date=").append(w.outbound)
+            if (w.ret != null) append("&type=1&return_date=").append(w.ret) else append("&type=2")
+            append("&adults=").append(w.adults)
+            if (w.children > 0) append("&children=").append(w.children)
+            append("&travel_class=").append(w.cabin)
+            if (w.nonstop) append("&stops=1")
+            if (w.elalOnly) append("&include_airlines=LY")
+            if (token != null) append("&departure_token=").append(enc(token))
+            append("&api_key=").append(enc(key))
+        }
 
     private fun isElAl(o: Offer): Boolean {
         val numbers = o.flightNumbers.split(",").map { it.trim() }.filter { it.isNotEmpty() }
@@ -363,6 +387,7 @@ object SerpApi {
             list.last().optJSONObject("arrival_airport")?.optString("time") ?: "",
             list.size - 1,
             o.optInt("total_duration"),
+            o.optString("departure_token"),
         )
     }
 }

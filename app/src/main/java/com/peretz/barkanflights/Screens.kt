@@ -310,9 +310,10 @@ private fun DetailsDialog(w: Watch, busy: Boolean, onClose: () -> Unit, onCheck:
                 if (w.flex) FlexTable(w)
                 Text(if (w.flex) "הטיסות בתאריכים הזולים" else "הטיסות הזולות", fontWeight = FontWeight.Bold, fontSize = 17.sp)
                 Text("המחירים לנוסע" + (if (w.ret != null) ", הלוך-חזור" else "") + (if (w.bagExtra > 0) ", כולל תוספת ה-Classic" else "") +
-                    (if (w.ret != null) ". מוצגות טיסות ההלוך. את החזור בוחרים ב-Google Flights." else "."), fontSize = 12.sp, color = Color.Gray)
+                    (if (w.ret != null) ". המחיר הוא של הלוך וחזור. בכל כרטיס מוצגת טיסת ההלוך, והכפתור \"הצג טיסות חזור\" מציג את טיסות החזור שאפשר לשלב איתה (חיפוש אחד)." else "."), fontSize = 12.sp, color = Color.Gray)
                 if (last.offers.isEmpty()) Text("לא נמצאו טיסות שמתאימות לפילטרים.", color = Color.Gray)
-                last.offers.forEach { o -> OfferRow(o, w) }
+                val bestDates = if (w.flex) w.bestCombo()?.let { w.copy(flex = false, outbound = it.out, ret = it.ret, last = null) } ?: w else w
+                last.offers.forEach { o -> OfferRow(o, w, bestDates) }
             } else {
                 Text("עוד לא נבדק. לחץ \"בדוק עכשיו\".", color = Color.Gray)
             }
@@ -369,7 +370,7 @@ private fun FlexTable(w: Watch) {
         if (open == c.key) {
             Column(Modifier.padding(top = 6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                 if (c.offers.isEmpty()) Text(if (c.at == 0L) "עוד לא נבדק." else "לא נמצאו טיסות.", fontSize = 13.sp, color = Color.Gray)
-                c.offers.forEach { o -> OfferRow(o, w) }
+                c.offers.forEach { o -> OfferRow(o, w, w.copy(flex = false, outbound = c.out, ret = c.ret, last = null)) }
                 TextButton(onClick = { openUrl(ctx, c.url ?: googleUrl(w.copy(flex = false, outbound = c.out, ret = c.ret, last = null))) }) {
                     Text("פתח את התאריכים האלה ב-Google Flights")
                 }
@@ -384,13 +385,19 @@ private fun FlexTable(w: Watch) {
 private fun offerLine(o: Offer) = listOf(o.airlines, o.flightNumbers).filter { it.isNotBlank() }.joinToString(" · ")
 
 @Composable
-private fun OfferRow(o: Offer, w: Watch) {
+private fun OfferRow(o: Offer, w: Watch, dates: Watch = w) {
     val target = w.target
     val price = w.perPax(o.price)
+    val ctx = LocalContext.current
+    val scope = rememberCoroutineScope()
+    var back by remember(o) { mutableStateOf<List<Offer>?>(null) }
+    var loading by remember(o) { mutableStateOf(false) }
+    var error by remember(o) { mutableStateOf<String?>(null) }
     fun time(s: String) = s.substringAfter(' ', s)
     fun day(s: String) = runCatching { LocalDate.parse(s.substringBefore(' ')).format(DateTimeFormatter.ofPattern("dd/MM")) }.getOrDefault("")
     Card(Modifier.fillMaxWidth(), colors = CardDefaults.cardColors(containerColor = Color.White)) {
         Column(Modifier.padding(10.dp)) {
+            if (dates.ret != null) Text("הלוך", fontSize = 12.sp, fontWeight = FontWeight.Bold, color = Blue)
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Text(money(price), fontWeight = FontWeight.Bold, fontSize = 18.sp, color = if (target > 0 && price <= target) Green else Color.Black)
                 Spacer(Modifier.width(10.dp))
@@ -405,6 +412,45 @@ private fun OfferRow(o: Offer, w: Watch) {
                 ).filter { it.isNotBlank() }.joinToString(" · "),
                 fontSize = 13.sp, color = Color.Gray,
             )
+            if (dates.ret != null && o.token.isNotBlank()) {
+                val list = back
+                if (list == null) {
+                    TextButton(enabled = !loading, onClick = {
+                        loading = true; error = null
+                        scope.launch {
+                            try {
+                                val store = WatchStore(ctx)
+                                back = SerpApi.returns(store.apiKey, dates, store.currency, o.token)
+                            } catch (e: Exception) {
+                                if (e is kotlinx.coroutines.CancellationException) throw e
+                                error = (e as? FlightException)?.message ?: "אין חיבור לאינטרנט. אם זה חוזר, הפעל בדיקה חדשה ונסה שוב."
+                            } finally {
+                                loading = false
+                            }
+                        }
+                    }) { Text(if (loading) "מחפש..." else "הצג טיסות חזור (חיפוש אחד)") }
+                    error?.let { Text(it, fontSize = 13.sp, color = Color(0xFFC62828)) }
+                } else {
+                    HorizontalDivider(Modifier.padding(vertical = 6.dp))
+                    Text("חזור", fontSize = 12.sp, fontWeight = FontWeight.Bold, color = Blue)
+                    if (list.isEmpty()) Text("לא נמצאו טיסות חזור מתאימות.", fontSize = 13.sp, color = Color.Gray)
+                    list.take(6).forEach { r ->
+                        val total = w.perPax(r.price)
+                        Column(Modifier.padding(vertical = 3.dp)) {
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                Text(money(total), fontWeight = FontWeight.Bold, fontSize = 15.sp,
+                                    color = if (target > 0 && total <= target) Green else Color.Black)
+                                Spacer(Modifier.width(8.dp))
+                                Text(offerLine(r), Modifier.weight(1f), fontSize = 13.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            }
+                            Text("יציאה ${day(r.depart)} ${time(r.depart)} · נחיתה ${day(r.arrive)} ${time(r.arrive)}" +
+                                when (r.stops) { 0 -> " · ישירה"; 1 -> " · עצירה אחת"; else -> " · ${r.stops} עצירות" },
+                                fontSize = 13.sp, color = Color.Gray)
+                        }
+                    }
+                    Text("המחיר ליד כל טיסת חזור הוא של הלוך וחזור יחד, לנוסע.", fontSize = 12.sp, color = Color.Gray)
+                }
+            }
         }
     }
 }
