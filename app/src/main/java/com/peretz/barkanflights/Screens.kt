@@ -200,7 +200,8 @@ fun App(store: WatchStore) {
                 store.put(final)
                 watches = store.all()
                 editing = null
-                if (store.apiKey.isNotBlank() && final.active && final.last == null && !final.expired) check(final)
+                // A new or changed search: check every date pair once, so the best one is known right away
+                if (store.apiKey.isNotBlank() && final.active && final.last == null && !final.expired) check(final, allDates = true)
             }
         }
         if (settings) SettingsDialog(store, onClose = { settings = false; resumes++ })
@@ -233,6 +234,7 @@ private fun WatchCard(w: Watch, busy: Boolean, onOpen: () -> Unit, onCheck: () -
             Text(datesLine(w), fontSize = 14.sp)
             Text(peopleLine(w) + " · " + filtersLine(w), fontSize = 13.sp, color = Color.DarkGray)
             if (w.flex) w.bestCombo()?.let { Text("הכי זול: " + comboDates(it), fontSize = 14.sp, fontWeight = FontWeight.Medium) }
+            Recommendation(w)
             Row(verticalAlignment = Alignment.Bottom, modifier = Modifier.padding(top = 4.dp)) {
                 Column(Modifier.weight(1f)) {
                     when {
@@ -240,9 +242,6 @@ private fun WatchCard(w: Watch, busy: Boolean, onOpen: () -> Unit, onCheck: () -
                             Text(money(price), fontSize = 24.sp, fontWeight = FontWeight.Bold, color = if (hit) Green else Color.Black)
                             Text(" לנוסע" + if (w.classicExtra > 0) ", כולל Classic" else "", fontSize = 13.sp, color = Color.Gray)
                         }
-                    }
-                    last?.offers?.firstOrNull()?.let { o ->
-                        Text(offerLine(o), fontSize = 13.sp, color = Color.DarkGray, maxLines = 2, overflow = TextOverflow.Ellipsis)
                     }
                     when {
                         price != null -> {}
@@ -294,6 +293,11 @@ private fun DetailsDialog(w: Watch, busy: Boolean, onClose: () -> Unit, onCheck:
                 }
             }
             HorizontalDivider()
+            if (last?.offers?.isNotEmpty() == true) {
+                Text("ההמלצה", fontWeight = FontWeight.Bold, fontSize = 17.sp)
+                Recommendation(w)
+                HorizontalDivider()
+            }
 
             if (last != null) {
                 last.error?.let { Text(it, color = Color(0xFFC62828)) }
@@ -312,7 +316,7 @@ private fun DetailsDialog(w: Watch, busy: Boolean, onClose: () -> Unit, onCheck:
                 Text("המחירים לנוסע" + (if (w.ret != null) ", הלוך-חזור" else "") + (if (w.classicExtra > 0) ", כולל תוספת ה-Classic" else "") +
                     (if (w.ret != null) ". המחיר הוא של הלוך וחזור. בכל כרטיס מוצגת טיסת ההלוך, והכפתור \"הצג טיסות חזור\" מציג את טיסות החזור שאפשר לשלב איתה (חיפוש אחד)." else "."), fontSize = 12.sp, color = Color.Gray)
                 if (last.offers.isEmpty()) Text("לא נמצאו טיסות שמתאימות לפילטרים.", color = Color.Gray)
-                val bestDates = if (w.flex) w.bestCombo()?.let { w.copy(flex = false, outbound = it.out, ret = it.ret, last = null) } ?: w else w
+                val bestDates = w.bestDates()
                 last.offers.forEach { o -> OfferRow(o, w, bestDates) }
             } else {
                 Text("עוד לא נבדק. לחץ \"בדוק עכשיו\".", color = Color.Gray)
@@ -379,6 +383,23 @@ private fun FlexTable(w: Watch) {
         }
     }
     HorizontalDivider()
+}
+
+/** The cheapest whole trip found: outbound flight and, for a round trip, its return flight. */
+@Composable
+private fun Recommendation(w: Watch) {
+    val last = w.last ?: return
+    val out = last.offers.firstOrNull() ?: return
+    val back = last.back
+    fun leg(name: String, o: Offer) = name + ": " + offerLine(o) + " · " +
+        listOf(o.depart, o.arrive).joinToString(" ← ") { s ->
+            runCatching { java.time.LocalDateTime.parse(s.replace(' ', 'T')).format(DateTimeFormatter.ofPattern("dd/MM HH:mm")) }.getOrDefault(s)
+        }
+    Text(leg("הלוך", out), fontSize = 13.sp, color = Color.DarkGray)
+    if (w.bestDates().ret != null) {
+        if (back != null) Text(leg("חזור", back), fontSize = 13.sp, color = Color.DarkGray)
+        else Text("חזור: לחץ על החיפוש ואז \"הצג טיסות חזור\".", fontSize = 13.sp, color = Color.Gray)
+    }
 }
 
 /** "El Al · LY 2371" (airline and flight numbers of one offer). */

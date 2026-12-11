@@ -33,6 +33,7 @@ data class CheckResult(
     val typicalLow: Int?,
     val typicalHigh: Int?,
     val error: String?,
+    val back: Offer? = null,  // the cheapest return flight that goes with the cheapest outbound flight
 )
 
 data class PricePoint(val day: String, val price: Int?)
@@ -209,6 +210,7 @@ class WatchStore(ctx: Context) {
     private fun resultJson(r: CheckResult) = JSONObject().put("at", r.at).put("lowest", r.lowest ?: -1)
         .put("offers", JSONArray(r.offers.map(::offerJson))).put("url", r.url ?: "").put("level", r.level ?: "")
         .put("tl", r.typicalLow ?: -1).put("th", r.typicalHigh ?: -1).put("error", r.error ?: "")
+        .apply { r.back?.let { put("back", offerJson(it)) } }
 
     private fun resultFrom(o: JSONObject): CheckResult {
         val offers = o.optJSONArray("offers")
@@ -218,6 +220,7 @@ class WatchStore(ctx: Context) {
             o.optString("url").ifBlank { null }, o.optString("level").ifBlank { null },
             o.optInt("tl", -1).takeIf { it >= 0 }, o.optInt("th", -1).takeIf { it >= 0 },
             o.optString("error").ifBlank { null },
+            o.optJSONObject("back")?.let(::offerFrom),
         )
     }
 
@@ -394,9 +397,38 @@ object SerpApi {
     }
 }
 
-/** Runs one check and stores the result and the day's price in the watch's history. */
-suspend fun runCheck(store: WatchStore, w: Watch, allDates: Boolean = false): Watch {
-    if (w.flex) return runFlexCheck(store, w, allDates)
+/** The dates of the cheapest result: the watch itself, or for a flexible search its cheapest date pair. */
+fun Watch.bestDates(): Watch =
+    if (flex) bestCombo()?.let { copy(flex = false, outbound = it.out, ret = it.ret, last = null) } ?: this else this
+
+/**
+ * Runs one check (for a flexible search: [batch] date pairs, all of them with [allDates]) and then,
+ * for a round trip, finds the return flight of the cheapest outbound flight, so the app can recommend
+ * a whole trip. The return costs one more search, and only when the cheapest flight changed.
+ */
+suspend fun runCheck(store: WatchStore, w: Watch, allDates: Boolean = false, batch: Int = w.perRun): Watch {
+    val updated = if (w.flex) runFlexCheck(store, w, allDates, batch) else runPlainCheck(store, w)
+    val last = updated.last ?: return updated
+    if (last.error != null) return updated
+    val best = last.offers.firstOrNull() ?: return updated.also { store.put(it.copy(last = last.copy(back = null))) }
+    val dates = updated.bestDates()
+    if (dates.ret == null || best.token.isBlank()) return updated
+    val before = w.last
+    if (before?.back != null && before.offers.firstOrNull()?.let { it.flightNumbers == best.flightNumbers && it.depart == best.depart } == true &&
+        w.bestDates().outbound == dates.outbound && w.bestDates().ret == dates.ret
+    ) {
+        return updated.copy(last = last.copy(back = before.back)).also { store.put(it) }
+    }
+    val back = try {
+        SerpApi.returns(store.apiKey, dates, store.currency, best.token).firstOrNull()
+    } catch (e: Exception) {
+        if (e is kotlinx.coroutines.CancellationException) throw e
+        null
+    }
+    return updated.copy(last = last.copy(back = back)).also { store.put(it) }
+}
+
+private suspend fun runPlainCheck(store: WatchStore, w: Watch): Watch {
     val result = try {
         SerpApi.check(store.apiKey, w, store.currency)
     } catch (e: Exception) {
@@ -418,7 +450,7 @@ suspend fun runCheck(store: WatchStore, w: Watch, allDates: Boolean = false): Wa
  * A flexible search: checks the next [Watch.perRun] date pairs in turn (each one search),
  * so that over a few checks every pair is refreshed without using up the monthly quota.
  */
-private suspend fun runFlexCheck(store: WatchStore, w: Watch, allDates: Boolean = false): Watch {
+private suspend fun runFlexCheck(store: WatchStore, w: Watch, allDates: Boolean, size: Int): Watch {
     val dates = w.allDates()
     val now = System.currentTimeMillis()
     if (dates.isEmpty()) {
@@ -427,7 +459,7 @@ private suspend fun runFlexCheck(store: WatchStore, w: Watch, allDates: Boolean 
         return u
     }
     val start = w.cursor % dates.size
-    val batch = (0 until if (allDates) dates.size else minOf(w.perRun, dates.size)).map { dates[(start + it) % dates.size] }
+    val batch = (0 until if (allDates) dates.size else minOf(maxOf(size, 1), dates.size)).map { dates[(start + it) % dates.size] }
     var error: String? = null
     val fresh = batch.mapNotNull { (o, r) ->
         try {

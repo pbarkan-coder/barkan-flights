@@ -38,12 +38,20 @@ class PriceWorker(ctx: Context, params: WorkerParameters) : CoroutineWorker(ctx,
         val minGap = 3 * 3_600_000L
         store.lastRun = System.currentTimeMillis()
         val summary = mutableListOf<String>()
+        // Use the monthly quota well: spread the searches left over the checks left this month,
+        // so a flexible search covers as many date pairs as the quota allows (never fewer than its own setting)
+        val active = store.all().filter { it.active && !it.expired && it.to.isNotBlank() }
+        val left = runCatching { SerpApi.searchesLeft(store.apiKey).first }.getOrNull()
+        val today = java.time.LocalDate.now()
+        val checksLeft = (today.lengthOfMonth() - today.dayOfMonth + 1) * store.checksPerDay
+        val share = if (left == null || active.isEmpty()) 0
+            else ((left - 10) / checksLeft / active.size - 1).coerceAtLeast(0)  // 1 for the return flight
         for (w in store.all()) {
             if (!w.active || w.expired || w.to.isBlank()) continue
             val lastAt = w.last?.at ?: 0L
             if (w.last?.error == null && System.currentTimeMillis() - lastAt < minGap) continue
             val before = w.last?.lowest?.let { w.perPax(it) }
-            val updated = runCheck(store, w)
+            val updated = runCheck(store, w, batch = maxOf(w.perRun, share))
             val last = updated.last
             if (last?.error != null) {
                 summary += "${route(updated)}: ${last?.error}"
