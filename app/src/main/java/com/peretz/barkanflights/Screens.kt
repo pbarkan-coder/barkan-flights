@@ -527,13 +527,14 @@ private fun EditDialog(start: Watch, isNew: Boolean, checksPerDay: Int, onClose:
                     Stepper("משך מינימלי (ימים)", w.minDays, 1, 60) { w = w.copy(minDays = it, maxDays = maxOf(it, w.maxDays)) }
                     Stepper("משך מקסימלי (ימים)", w.maxDays, 1, 60) { w = w.copy(maxDays = it, minDays = minOf(it, w.minDays)) }
                 }
-                Stepper("חיפושים בכל בדיקה", w.perRun, 1, 10) { w = w.copy(perRun = it) }
+                Stepper("מינימום תאריכים לבדיקה", w.perRun, 1, 10) { w = w.copy(perRun = it) }
                 val n = w.copy(outbound = maxOf(w.outbound, LocalDate.now())).allDates().size
                 val rounds = if (n == 0) 0 else (n + w.perRun - 1) / w.perRun
                 Text(
                     "$n צירופי תאריכים" + (if (n >= Watch.MAX_COMBOS) " (המקסימום)" else "") +
-                        ". כל בדיקה בודקת ${minOf(w.perRun, n)} מהם בתורם, כך שכל הצירופים נבדקים פעם ב-$rounds בדיקות. " +
-                        "צריכה: כ-${w.perRun * 30 * checksPerDay} חיפושים בחודש לחיפוש הזה.",
+                        ". כל צירוף הוא חיפוש אחד מהמכסה. בשמירה כל הצירופים נבדקים פעם אחת. " +
+                        "בבדיקה האוטומטית האפליקציה בודקת בתורם כמה צירופים שהמכסה החודשית מאפשרת, " +
+                        "ולפחות ${minOf(w.perRun, n)}, כך שכל הצירופים מתעדכנים לכל המאוחר פעם ב-$rounds בדיקות. אין צורך לשנות את המספר הזה.",
                     fontSize = 13.sp, color = Color.Gray,
                 )
             }
